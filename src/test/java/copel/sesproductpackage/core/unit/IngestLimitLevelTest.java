@@ -2,6 +2,7 @@ package copel.sesproductpackage.core.unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import copel.sesproductpackage.core.internal.SesAiAssistantWebAppNotifierRequestEntity;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -88,6 +89,71 @@ class IngestLimitLevelTest {
       void 区分がSTOPPEDの場合_件数を含まない停止の本文を返す() {
         assertThat(IngestLimitLevel.STOPPED.buildNotificationBody(1000L, 1000L))
             .isEqualTo("今月の取込数が上限に達したため、取込を停止しました。");
+      }
+    }
+  }
+
+  @Nested
+  class buildNotificationRequest {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 80パーセントの区分では、利用者宛てのタイトル、件数を埋めた本文、タグ、遷移先を持つ通知を作ることを確かめる。 利用者の画面に上限の残りを伝えるためである。
+       *
+       * @given 区分が WARN80、利用者 "U001"、件数が 800、上限が 1000
+       * @when buildNotificationRequest を利用者と件数と上限で実行する
+       * @then ユーザー "U001"、タイトル "取込上限のお知らせ"、800件と1000件の本文、タグ ingest-limit-80、遷移先 "/" の通知を返す
+       */
+      @Test
+      void 区分がWARN80の場合_件数と上限を埋めた80パーセントの通知を返す() {
+        SesAiAssistantWebAppNotifierRequestEntity request =
+            IngestLimitLevel.WARN80.buildNotificationRequest("U001", 800L, 1000L);
+
+        assertThat(request.getUserId()).isEqualTo("U001");
+        assertThat(request.getTitle()).isEqualTo("取込上限のお知らせ");
+        assertThat(request.getBody()).isEqualTo("今月の取込数が上限の80%に達しました（800件/1000件）。");
+        assertThat(request.getTag()).isEqualTo("ingest-limit-80");
+        assertThat(request.getUrl()).isEqualTo("/");
+      }
+
+      /**
+       * 90パーセントの区分では、件数を埋めた本文とタグを持つ通知を作ることを確かめる。 80パーセントの通知と区別して、停止の前の警告を伝えるためである。
+       *
+       * @given 区分が WARN90、利用者 "U001"、件数が 900、上限が 1000
+       * @when buildNotificationRequest を利用者と件数と上限で実行する
+       * @then ユーザー "U001"、タイトル "取込上限のお知らせ"、900件と1000件の本文、タグ ingest-limit-90、遷移先 "/" の通知を返す
+       */
+      @Test
+      void 区分がWARN90の場合_件数と上限を埋めた90パーセントの通知を返す() {
+        SesAiAssistantWebAppNotifierRequestEntity request =
+            IngestLimitLevel.WARN90.buildNotificationRequest("U001", 900L, 1000L);
+
+        assertThat(request.getUserId()).isEqualTo("U001");
+        assertThat(request.getTitle()).isEqualTo("取込上限のお知らせ");
+        assertThat(request.getBody()).isEqualTo("今月の取込数が上限の90%に達しました（900件/1000件）。");
+        assertThat(request.getTag()).isEqualTo("ingest-limit-90");
+        assertThat(request.getUrl()).isEqualTo("/");
+      }
+
+      /**
+       * 停止の区分では、件数を含まない停止の本文とタグを持つ通知を作ることを確かめる。 取込が止まったことを利用者に伝えるためである。
+       *
+       * @given 区分が STOPPED、利用者 "U001"、件数が 1000、上限が 1000
+       * @when buildNotificationRequest を利用者と件数と上限で実行する
+       * @then ユーザー "U001"、タイトル "取込上限のお知らせ"、停止の本文、タグ ingest-limit-100、遷移先 "/" の通知を返す
+       */
+      @Test
+      void 区分がSTOPPEDの場合_停止の本文を持つ通知を返す() {
+        SesAiAssistantWebAppNotifierRequestEntity request =
+            IngestLimitLevel.STOPPED.buildNotificationRequest("U001", 1000L, 1000L);
+
+        assertThat(request.getUserId()).isEqualTo("U001");
+        assertThat(request.getTitle()).isEqualTo("取込上限のお知らせ");
+        assertThat(request.getBody()).isEqualTo("今月の取込数が上限に達したため、取込を停止しました。");
+        assertThat(request.getTag()).isEqualTo("ingest-limit-100");
+        assertThat(request.getUrl()).isEqualTo("/");
       }
     }
   }

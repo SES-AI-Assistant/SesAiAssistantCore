@@ -15,8 +15,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import copel.sesproductpackage.core.database.SES_AI_M_INGEST_ROUTE.ChannelType;
 import copel.sesproductpackage.core.database.base.DynamoDbClientFactory;
-import copel.sesproductpackage.core.unit.MonthlyIngestChannel;
 import copel.sesproductpackage.core.util.Properties;
 import copel.sesproductpackage.core.util.SsmParameterKey;
 import copel.sesproductpackage.tools.testsupport.clock.FixedClock;
@@ -33,6 +37,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
 import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
@@ -110,7 +115,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
     SES_AI_TENANT_MONTHLY_INGEST_COUNT count = new SES_AI_TENANT_MONTHLY_INGEST_COUNT();
     count.setTenantId(TENANT_ID);
     count.setYearMonth(YEAR_MONTH);
-    count.setChannelType(MonthlyIngestChannel.EMAIL);
+    count.setChannelType(ChannelType.EMAIL);
     return count;
   }
 
@@ -247,7 +252,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
        */
       @Test
       void クライアントを設定した場合_そのクライアントへ更新要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL);
 
         verify(dynamoDbClient).updateItem(any(UpdateItemRequest.class));
       }
@@ -311,15 +316,19 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
     class 正常系 {
 
       /**
-       * 区分がある場合に、区分の列挙子名をソートキーとして返すことを確かめる。 既存データの EMAIL と同じ文字列を保つため、列挙子名をそのまま使う。
+       * 区分ごとにソートキーの文字列を返すことを確かめる。 既存データの EMAIL と LINE を読み直せるように、WEB を加えても文字列の形式を変えないためである。
        *
-       * @given 区分が EMAIL
+       * @given 区分が ValueSource の各値、EMAIL と LINE と WEB
        * @when getSortKey を実行する
-       * @then "EMAIL" を返す
+       * @then 区分の名称と同じ文字列を返す
        */
-      @Test
-      void 区分がある場合_区分の列挙子名を返す() {
-        assertThat(count().getSortKey()).isEqualTo("EMAIL");
+      @ParameterizedTest
+      @ValueSource(strings = {"EMAIL", "LINE", "WEB"})
+      void 区分がある場合_区分の名称と同じ文字列を返す(final String channelName) {
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT count = count();
+        count.setChannelType(ChannelType.valueOf(channelName));
+
+        assertThat(count.getSortKey()).isEqualTo(channelName);
       }
     }
 
@@ -386,7 +395,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
         "T001, 202601, "
       })
       void 必須の項目のいずれかが未設定の場合_DynamoDBへの登録を呼ばない(
-          final String tenantId, final String yearMonth, final MonthlyIngestChannel channel) {
+          final String tenantId, final String yearMonth, final ChannelType channel) {
         SES_AI_TENANT_MONTHLY_INGEST_COUNT count = count();
         count.setTenantId(tenantId);
         count.setYearMonth(yearMonth);
@@ -443,7 +452,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
         "T001, 202601, "
       })
       void 必須の項目のいずれかが未設定の場合_DynamoDBの削除を呼ばない(
-          final String tenantId, final String yearMonth, final MonthlyIngestChannel channel) {
+          final String tenantId, final String yearMonth, final ChannelType channel) {
         SES_AI_TENANT_MONTHLY_INGEST_COUNT count = count();
         count.setTenantId(tenantId);
         count.setYearMonth(yearMonth);
@@ -550,7 +559,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
         "T001, 202601, "
       })
       void 必須の項目のいずれかが未設定の場合_DynamoDBからの取得を呼ばない(
-          final String tenantId, final String yearMonth, final MonthlyIngestChannel channel) {
+          final String tenantId, final String yearMonth, final ChannelType channel) {
         SES_AI_TENANT_MONTHLY_INGEST_COUNT count = count();
         count.setTenantId(tenantId);
         count.setYearMonth(yearMonth);
@@ -564,7 +573,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
   }
 
   @Nested
-  class increment_String_MonthlyIngestChannel {
+  class increment_String_ChannelType {
 
     @Nested
     class 正常系 {
@@ -578,7 +587,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
        */
       @Test
       void テナントIDと区分を指定した場合_1件分の加算要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL);
 
         UpdateItemRequest request = capturedUpdate();
         assertThat(request.key().get("partitionKey").s()).isEqualTo("T001#202601");
@@ -596,8 +605,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
       @ParameterizedTest
       @ValueSource(strings = {"EMAIL", "LINE", "WEB"})
       void 区分の列挙子名を指定した場合_列挙子名をソートキーにした要求を送信する(final String channelName) {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(
-            TENANT_ID, MonthlyIngestChannel.valueOf(channelName));
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.valueOf(channelName));
 
         assertThat(capturedUpdate().key().get("sortKey").s()).isEqualTo(channelName);
       }
@@ -613,8 +621,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
       void 更新結果に件数がある場合_加算後の件数を返す() {
         when(dynamoDbClient.updateItem(any(UpdateItemRequest.class))).thenReturn(加算後の件数の応答("5"));
 
-        assertThat(
-                SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL))
+        assertThat(SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL))
             .isEqualTo(5L);
       }
 
@@ -632,7 +639,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
             mockStatic(DynamoDbClientFactory.class)) {
           factory.when(DynamoDbClientFactory::create).thenReturn(dynamoDbClient);
 
-          SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL);
+          SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL);
 
           factory.verify(DynamoDbClientFactory::create);
         }
@@ -642,7 +649,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
   }
 
   @Nested
-  class increment_String_MonthlyIngestChannel_long {
+  class increment_String_ChannelType_long {
 
     @Nested
     class 正常系 {
@@ -656,7 +663,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
        */
       @Test
       void テナントIDと区分と加算量を指定した場合_加算量を指定した要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL, 5L);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL, 5L);
 
         assertThat(capturedUpdate().expressionAttributeValues().get(":inc").n()).isEqualTo("5");
       }
@@ -680,8 +687,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
 
         assertThatThrownBy(
                 () ->
-                    SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(
-                        TENANT_ID, MonthlyIngestChannel.EMAIL, 1L))
+                    SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL, 1L))
             .isInstanceOf(IllegalStateException.class);
       }
 
@@ -697,9 +703,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
         when(dynamoDbClient.updateItem(any(UpdateItemRequest.class)))
             .thenReturn(UpdateItemResponse.builder().build());
 
-        assertThat(
-                SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(
-                    TENANT_ID, MonthlyIngestChannel.EMAIL, 1L))
+        assertThat(SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL, 1L))
             .isNull();
       }
     }
@@ -717,7 +721,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
       @FixedClock("2026-01-31T23:59:00+09:00")
       @Test
       void 月末23時59分の場合_1月のキーに加算する要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL, 1L);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL, 1L);
 
         assertThat(capturedUpdate().key().get("partitionKey").s()).isEqualTo("T001#202601");
       }
@@ -732,7 +736,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
       @FixedClock("2026-02-01T00:00:00+09:00")
       @Test
       void 月初0時0分の場合_2月のキーに加算する要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, MonthlyIngestChannel.EMAIL, 1L);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, ChannelType.EMAIL, 1L);
 
         assertThat(capturedUpdate().key().get("partitionKey").s()).isEqualTo("T001#202602");
       }
@@ -740,7 +744,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
   }
 
   @Nested
-  class increment_String_String_MonthlyIngestChannel_long {
+  class increment_String_String_ChannelType_long {
 
     @Nested
     class 正常系 {
@@ -754,8 +758,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
        */
       @Test
       void 年月と区分と加算量を指定した場合_指定した年月の加算要求を送信する() {
-        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(
-            TENANT_ID, "202512", MonthlyIngestChannel.LINE, 3L);
+        SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(TENANT_ID, "202512", ChannelType.LINE, 3L);
 
         UpdateItemRequest request = capturedUpdate();
         assertThat(request.key().get("partitionKey").s()).isEqualTo("T001#202512");
@@ -776,7 +779,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
 
         assertThat(
                 SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(
-                    TENANT_ID, "202512", MonthlyIngestChannel.LINE, 3L))
+                    TENANT_ID, "202512", ChannelType.LINE, 3L))
             .isEqualTo(12L);
       }
     }
@@ -804,7 +807,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
       void 引数のいずれかが無効な場合_更新を呼ばずにnullを返す(
           final String tenantId,
           final String yearMonth,
-          final MonthlyIngestChannel channel,
+          final ChannelType channel,
           final long amount) {
         assertThat(
                 SES_AI_TENANT_MONTHLY_INGEST_COUNT.increment(tenantId, yearMonth, channel, amount))
@@ -848,7 +851,7 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
                 .get(SES_AI_TENANT_MONTHLY_INGEST_COUNT.resolveTableName());
         assertThat(keys.keys())
             .extracting(key -> key.get("sortKey").s())
-            .containsExactly("EMAIL", "LINE", "WEB");
+            .containsExactlyInAnyOrder("EMAIL", "LINE", "WEB");
         assertThat(keys.keys())
             .extracting(key -> key.get("partitionKey").s())
             .containsOnly("T001#202601");
@@ -1011,5 +1014,111 @@ class SES_AI_TENANT_MONTHLY_INGEST_COUNTTest {
             .isEqualTo(300L);
       }
     }
+  }
+
+  @Nested
+  class sumOfCurrentMonthOrNull {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 現在の月の区分の件数を合計して返すことを確かめる。 取込の上限の判定は、当月の EMAIL と LINE と WEB の合計で行うためである。
+       *
+       * @given 現在時刻が 2026-01-15 12:00 の日本時間、年月 "202601" の EMAIL が 300、LINE が 200、WEB が 100
+       * @when sumOfCurrentMonthOrNull を テナントID "T001" で実行する
+       * @then 合計 600 を返す
+       */
+      @Test
+      void 当月の件数がある場合_合計を返す() {
+        when(countReadClient.batchGetItem(any(BatchGetItemRequest.class)))
+            .thenReturn(
+                件数の読み取りの応答(
+                    List.of(件数の項目("EMAIL", "300"), 件数の項目("LINE", "200"), 件数の項目("WEB", "100"))));
+
+        assertThat(SES_AI_TENANT_MONTHLY_INGEST_COUNT.sumOfCurrentMonthOrNull(TENANT_ID))
+            .isEqualTo(600L);
+      }
+
+      /**
+       * 翌月になると当月のキーを読み、件数が0として返ることを確かめる。 停止は翌月の件数で自動的に解除されるためである。
+       *
+       * @given 現在時刻が 2026-02-01 00:00 の日本時間、年月 "202602" の件数の項目が無い
+       * @when sumOfCurrentMonthOrNull を テナントID "T001" で実行する
+       * @then 0 を返し、読み取るキーのパーティションキーを "T001#202602" にする
+       */
+      @FixedClock("2026-02-01T00:00:00+09:00")
+      @Test
+      void 翌月の場合_0を返す() {
+        when(countReadClient.batchGetItem(any(BatchGetItemRequest.class)))
+            .thenReturn(件数の読み取りの応答(List.of()));
+
+        assertThat(SES_AI_TENANT_MONTHLY_INGEST_COUNT.sumOfCurrentMonthOrNull(TENANT_ID)).isZero();
+
+        ArgumentCaptor<BatchGetItemRequest> captor =
+            ArgumentCaptor.forClass(BatchGetItemRequest.class);
+        verify(countReadClient).batchGetItem(captor.capture());
+        assertThat(
+                captor
+                    .getValue()
+                    .requestItems()
+                    .get(SES_AI_TENANT_MONTHLY_INGEST_COUNT.resolveTableName())
+                    .keys())
+            .extracting(key -> key.get("partitionKey").s())
+            .containsOnly("T001#202602");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 件数の読み取りが DynamoDB の例外で失敗した場合に、件数を不明として null を返すことを確かめる。 件数が読めない間も取込を通すため、取込を止めない fail-open
+       * の動きにする。
+       *
+       * @given 件数の読み取りが SdkClientException を投げる
+       * @when sumOfCurrentMonthOrNull を テナントID "T001" で実行する
+       * @then null を返し、WARN のログを1件以上残す
+       */
+      @Test
+      void 読み取りが失敗する場合_nullを返す() {
+        when(countReadClient.batchGetItem(any(BatchGetItemRequest.class)))
+            .thenThrow(SdkClientException.create("接続失敗"));
+        ListAppender<ILoggingEvent> appender = ログを集める();
+
+        Long sum;
+        try {
+          sum = SES_AI_TENANT_MONTHLY_INGEST_COUNT.sumOfCurrentMonthOrNull(TENANT_ID);
+        } finally {
+          ログの収集を止める(appender);
+        }
+
+        assertThat(sum).isNull();
+        assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.WARN);
+      }
+    }
+  }
+
+  /**
+   * 集計のクラスのログを集めるアペンダーを付ける。 テストの後に外す必要があるため、呼び出し側で detach する。
+   *
+   * @return 付けたアペンダー
+   */
+  private static ListAppender<ILoggingEvent> ログを集める() {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(SES_AI_TENANT_MONTHLY_INGEST_COUNT.class))
+        .addAppender(appender);
+    return appender;
+  }
+
+  /**
+   * 集計のクラスのログを集めるアペンダーを外す。
+   *
+   * @param appender 外すアペンダー
+   */
+  private static void ログの収集を止める(final ListAppender<ILoggingEvent> appender) {
+    ((Logger) LoggerFactory.getLogger(SES_AI_TENANT_MONTHLY_INGEST_COUNT.class))
+        .detachAppender(appender);
   }
 }

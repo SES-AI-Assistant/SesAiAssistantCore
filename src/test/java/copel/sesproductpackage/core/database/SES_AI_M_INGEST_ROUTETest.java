@@ -19,6 +19,8 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** {@link SES_AI_M_INGEST_ROUTE} の単体テスト。 */
 class SES_AI_M_INGEST_ROUTETest {
@@ -193,6 +195,31 @@ class SES_AI_M_INGEST_ROUTETest {
         assertThat(route.getChannelType()).isEqualTo(ChannelType.LINE);
         assertThat(route.getRegisterUser()).isEqualTo("U001");
         verify(statement).setString(3, TENANT_ID);
+      }
+
+      /**
+       * 区分が WEB の行を読み込んだ場合に、区分 WEB として読み込むことを確かめる。 月次の集計専用の区分も、DB の読み取りでは拒否せず区分として扱うためである。
+       *
+       * @given 区分が WEB、ルートキーが "U-LINE-001"、SELECT の結果が 1 行で区分 "WEB"、登録ユーザー "U001"
+       * @when selectByPk を接続で実行する
+       * @then trueを返し、区分 WEB を読み込んだ項目に更新する
+       */
+      @MockDbConnection
+      @Test
+      void 区分がWEBの行の場合_区分WEBを読み込んでtrueを返す(final Connection connection) throws SQLException {
+        JdbcMocks.stubQuery(
+            connection,
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row("WEB", ROUTE_KEY, REGISTER_DATE_TEXT, "U001")
+                .build());
+
+        SES_AI_M_INGEST_ROUTE route = route();
+        route.setChannelType(ChannelType.WEB);
+
+        assertThat(route.selectByPk(connection)).isTrue();
+
+        assertThat(route.getChannelType()).isEqualTo(ChannelType.WEB);
       }
 
       /**
@@ -477,6 +504,64 @@ class SES_AI_M_INGEST_ROUTETest {
         assertThat(route.deleteByPk(connection)).isFalse();
 
         verify(connection, never()).prepareStatement(anyString());
+      }
+    }
+  }
+
+  @Nested
+  class isRoutable {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 区分が LINE または EMAIL の場合に、取込ルートに登録できると判定することを確かめる。 この2つは取込の入口を持ち、取込ルートとして登録する対象であるためである。
+       *
+       * @given 区分が ValueSource の各値、LINE と EMAIL
+       * @when isRoutable を実行する
+       * @then trueを返す
+       */
+      @ParameterizedTest
+      @ValueSource(strings = {"LINE", "EMAIL"})
+      void 区分がLINEまたはEMAILの場合_trueを返す(final String channelName) {
+        SES_AI_M_INGEST_ROUTE route = route();
+        route.setChannelType(ChannelType.valueOf(channelName));
+
+        assertThat(route.isRoutable()).isTrue();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 区分が WEB の場合に、取込ルートに登録できないと判定することを確かめる。 WEB は月次の取込数の集計専用であり、取込ルートに登録させないためである。
+       *
+       * @given 区分が WEB
+       * @when isRoutable を実行する
+       * @then falseを返す
+       */
+      @Test
+      void 区分がWEBの場合_falseを返す() {
+        SES_AI_M_INGEST_ROUTE route = route();
+        route.setChannelType(ChannelType.WEB);
+
+        assertThat(route.isRoutable()).isFalse();
+      }
+
+      /**
+       * 区分が未設定の場合に、取込ルートに登録できないと判定することを確かめる。 区分の無いルートを登録の対象にすると、取込の入口を決められないためである。
+       *
+       * @given 区分が null
+       * @when isRoutable を実行する
+       * @then falseを返す
+       */
+      @Test
+      void 区分がnullの場合_falseを返す() {
+        SES_AI_M_INGEST_ROUTE route = route();
+        route.setChannelType(null);
+
+        assertThat(route.isRoutable()).isFalse();
       }
     }
   }

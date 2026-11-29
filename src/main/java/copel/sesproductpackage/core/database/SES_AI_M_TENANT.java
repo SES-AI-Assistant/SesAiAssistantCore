@@ -1,17 +1,23 @@
 package copel.sesproductpackage.core.database;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
 import copel.sesproductpackage.core.database.base.Column;
 import copel.sesproductpackage.core.database.base.EntityBase;
-import copel.sesproductpackage.core.ingestlimit.MonthlyIngestLimitPolicy;
+import copel.sesproductpackage.core.internal.SesAiAssistantWebAppNotifierSqsEntity;
+import copel.sesproductpackage.core.unit.IngestLimitLevel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
+import copel.sesproductpackage.core.unit.Permission;
 import copel.sesproductpackage.core.unit.TenantStatus;
+import copel.sesproductpackage.core.util.DBConnection;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 【Entityクラス】 テナント情報マスタ(SES_AI_M_TENANT)テーブル.
@@ -19,12 +25,24 @@ import lombok.ToString;
  * <p>マッチング強度（必須・尚可）は {@link EvaluateType} の列挙名の文字列で保存する。NotMet と NULL は制限なしとして扱う（{@link
  * #toFilteringRules()}）。
  *
+ * <p>月次取込上限（{@link
+ * #getMonthlyIngestLimit()}）に対する判定と、閾値を跨いだときの通知もこのクラスで行う。上限は自分の列の値であり、判定は自分のメソッドで行う。
+ *
  * @author Copel Co., Ltd.
  */
+@Slf4j
 @Data
 @EqualsAndHashCode(callSuper = true)
 @ToString(callSuper = true)
 public class SES_AI_M_TENANT extends EntityBase {
+
+  /**
+   * 閾値の判定順（高い順）。複数の閾値を一度に跨いだ場合に、最大の閾値だけを通知するため、高い閾値から調べる。
+   *
+   * <p>例えば上限 1000 で 750 から 1000 に増えた場合、90% と 80% も跨いでいるが、停止（100%）の1件だけを通知する。
+   */
+  private static final List<IngestLimitLevel> ALERT_LEVELS_HIGH_FIRST =
+      List.of(IngestLimitLevel.STOPPED, IngestLimitLevel.WARN90, IngestLimitLevel.WARN80);
 
   public SES_AI_M_TENANT(String tenantId) {
     super(tenantId);
@@ -68,7 +86,7 @@ public class SES_AI_M_TENANT extends EntityBase {
 
   /**
    * 月次取込上限数 / monthly_ingest_limit. NULL は無制限。1 以上の整数で上限とする。0 以下が入っていても無制限として扱う（{@link
-   * MonthlyIngestLimitPolicy}）。
+   * #isIngestUnlimited()}）。
    */
   @Column(physicalName = "monthly_ingest_limit", logicalName = "月次取込上限数")
   private Long monthlyIngestLimit;
@@ -210,13 +228,110 @@ public class SES_AI_M_TENANT extends EntityBase {
   }
 
   /**
-   * テナントの月次取込上限から、取込状況の判定クラスを作ります.
+   * 月次取込上限が無制限かを判定します.
    *
-   * <p>手動停止の判定で読み込んだ行から作る。上限の判定に使う値は、この行の月次取込上限（NULL は無制限）である。
+   * <p>上限が NULL、または 0 以下の場合は無制限とし、停止も通知もしない。DB に 0 以下の値が入っているのは想定外のため、無制限として扱うとともに WARN ログを出す。
+   * 上限を誤って 0 にしたテナントを止めないためである。ログは呼ぶたびに出す。
    *
-   * @return テナントIDと月次取込上限を持つ判定クラス
+   * @return 上限が NULL または 0 以下の場合 true
    */
-  public MonthlyIngestLimitPolicy toMonthlyIngestLimitPolicy() {
-    return new MonthlyIngestLimitPolicy(this.tenantId, this.monthlyIngestLimit);
+  public boolean isIngestUnlimited() {
+    if (this.monthlyIngestLimit != null && this.monthlyIngestLimit <= 0) {
+      log.warn(
+          "月次取込上限が 0 以下のため無制限として扱います: tenantId={}, monthlyIngestLimit={}",
+          this.tenantId,
+          this.monthlyIngestLimit);
+    }
+    return this.monthlyIngestLimit == null || this.monthlyIngestLimit <= 0;
+  }
+
+  /**
+   * 件数から取込状況の区分を判定します.
+   *
+   * <p>無制限の場合は常に {@link IngestLimitLevel#NONE} を返す。上限に達していれば停止、閾値に達していれば 90% または 80%
+   * を返す。閾値は高い順に調べる。
+   *
+   * @param count 件数（EMAIL・LINE・WEB の合計）
+   * @return 取込状況の区分
+   */
+  public IngestLimitLevel judge(final long count) {
+    if (isIngestUnlimited()) {
+      return IngestLimitLevel.NONE;
+    }
+    for (IngestLimitLevel level : ALERT_LEVELS_HIGH_FIRST) {
+      if (level.isReachedBy(count, this.monthlyIngestLimit)) {
+        return level;
+      }
+    }
+    return IngestLimitLevel.NONE;
+  }
+
+  /**
+   * 加算の前後で跨いだ閾値のうち最大のものを返します.
+   *
+   * <p>前の件数で閾値に達しておらず、後の件数で達した閾値を、高い閾値から順に調べる。複数の閾値を跨いでいても、最大の閾値だけを返す。 無制限の場合と、どの閾値も跨がない場合は {@link
+   * IngestLimitLevel#NONE} を返す。
+   *
+   * @param before 加算の前の件数
+   * @param after 加算の後の件数
+   * @return 跨いだ閾値の区分。跨いでいなければ NONE
+   */
+  public IngestLimitLevel crossedLevel(final long before, final long after) {
+    if (isIngestUnlimited()) {
+      return IngestLimitLevel.NONE;
+    }
+    for (IngestLimitLevel level : ALERT_LEVELS_HIGH_FIRST) {
+      if (!level.isReachedBy(before, this.monthlyIngestLimit)
+          && level.isReachedBy(after, this.monthlyIngestLimit)) {
+        return level;
+      }
+    }
+    return IngestLimitLevel.NONE;
+  }
+
+  /**
+   * 閾値を跨いだことを、テナントの管理者へ Web Push で通知します.
+   *
+   * <p>宛先は、このテナントのユーザーのうち {@link Permission#MANAGE_TENANT_SETTINGS} を持つ全員である。1 ユーザーに 1 メッセージを通知用の
+   * SQS へ送る。 呼び出し側は {@link #crossedLevel(long, long)} で閾値を跨いだと判定した後に呼ぶ。
+   *
+   * <p>通知の失敗は取込に影響させない。宛先の取得に失敗した場合と送信に失敗した場合は WARN ログを出すだけで、例外を投げず、再送もしない。
+   *
+   * <p>二重通知は仕様として許容する。通知済みのフラグを持たないため、並行して実行された 2 つの処理が同じ閾値を跨ぐと、同じ通知が 2 回届くことがある。 通知済みのフラグを DB
+   * に持つと、通知の失敗時に通知の記録と送信が食い違うため、割り切っている。
+   *
+   * <p>上限が有効（NULL ではなく 1 以上）な場合に、閾値の区分で呼ぶ。通知の本文に上限を埋めるため、上限が NULL の状態では呼ばないこと。
+   *
+   * @param level 跨いだ閾値の区分。NONE は呼ばない
+   * @param count 加算後の件数
+   */
+  public void notifyIngestLimit(final IngestLimitLevel level, final long count) {
+    SES_AI_WEBAPP_M_USERLot users = new SES_AI_WEBAPP_M_USERLot();
+    try (Connection connection = DBConnection.getConnection()) {
+      users.selectByPermission(connection, this.tenantId, Permission.MANAGE_TENANT_SETTINGS);
+    } catch (SQLException | ClassNotFoundException | RuntimeException e) {
+      // 接続の取得では、接続情報の初期化などで RuntimeException も起こりうるため、まとめて捕まえて取込を止めない
+      log.warn(
+          "取込上限の通知の宛先を取得できなかったため、通知しません: tenantId={}, tag={}",
+          this.tenantId,
+          level.getNotificationTag(),
+          e);
+      return;
+    }
+
+    for (SES_AI_WEBAPP_M_USER user : users) {
+      try {
+        new SesAiAssistantWebAppNotifierSqsEntity(
+                level.buildNotificationRequest(user.getUserId(), count, this.monthlyIngestLimit))
+            .sendMessage();
+      } catch (JsonProcessingException | RuntimeException e) {
+        log.warn(
+            "取込上限の通知の送信に失敗しました。再送はしません: tenantId={}, userId={}, tag={}",
+            this.tenantId,
+            user.getUserId(),
+            level.getNotificationTag(),
+            e);
+      }
+    }
   }
 }

@@ -2,9 +2,9 @@ package copel.sesproductpackage.core.database;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import copel.sesproductpackage.core.database.SES_AI_M_INGEST_ROUTE.ChannelType;
 import copel.sesproductpackage.core.database.base.DynamoDb;
 import copel.sesproductpackage.core.database.base.DynamoDbClientFactory;
-import copel.sesproductpackage.core.unit.MonthlyIngestChannel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.core.util.ApplicationClock;
 import copel.sesproductpackage.core.util.Properties;
@@ -38,7 +38,7 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
  * <p>テナントごと・年月別・区分（EMAIL / LINE / WEB）別のメッセージ受信件数を集計・管理します。 月次の取込上限の判定（{@link #sumOfMonth(String,
  * String)}）と通知に使います。
  *
- * <p>区分には {@link MonthlyIngestChannel} を使います。取込ルートの区分（ChannelType）には WEB を含めません。
+ * <p>区分には {@link ChannelType} を使います。WEB は月次の集計専用で、取込ルートには登録できません（{@link ChannelType#isRoutable()}）。
  *
  * @author Copel Co., Ltd.
  */
@@ -63,8 +63,8 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
   /** 【PK】 年月（YYYYMM形式）. */
   private String yearMonth;
 
-  /** 【SK】 月次集計の区分（EMAIL / LINE / WEB）. 列挙子名の文字列をソートキーに保存する。既存データの EMAIL と LINE は同じ文字列のまま。 */
-  private MonthlyIngestChannel channelType;
+  /** 【SK】 区分（EMAIL / LINE / WEB）. 区分の保存文字列をソートキーに使う。既存データの EMAIL と LINE は同じ文字列のまま。 */
+  private ChannelType channelType;
 
   /** 受信カウント. */
   private Long count = 0L;
@@ -154,14 +154,14 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
   }
 
   /**
-   * ソートキー（区分の列挙子名）を返します.
+   * ソートキー（区分の保存文字列）を返します.
    *
    * @return ソートキー。区分が未設定の場合は null
    */
   @DynamoDbSortKey
   @DynamoDbAttribute("sortKey")
   public String getSortKey() {
-    return this.channelType != null ? this.channelType.getSortKeyValue() : null;
+    return this.channelType != null ? this.channelType.getValue() : null;
   }
 
   /** このインスタンスの内容を DynamoDB に保存します。必須の項目が揃っていない場合は何もしません。 */
@@ -229,7 +229,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
    * @param channel 月次集計の区分
    * @return 加算後の件数。加算できなかった（引数が無効）場合は null
    */
-  public static Long increment(String tenantId, MonthlyIngestChannel channel) {
+  public static Long increment(String tenantId, ChannelType channel) {
     return increment(tenantId, channel, 1L);
   }
 
@@ -241,7 +241,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
    * @param amount 加算量
    * @return 加算後の件数。加算できなかった（引数が無効）場合は null
    */
-  public static Long increment(String tenantId, MonthlyIngestChannel channel, long amount) {
+  public static Long increment(String tenantId, ChannelType channel, long amount) {
     OriginalDateTime nowDt = new OriginalDateTime();
     return increment(tenantId, nowDt.getYYYYMM(), channel, amount);
   }
@@ -259,7 +259,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
    * @return 加算後の件数。加算できなかった（引数が無効、または更新結果に件数が無い）場合は null
    */
   public static Long increment(
-      String tenantId, String yearMonth, MonthlyIngestChannel channel, long amount) {
+      String tenantId, String yearMonth, ChannelType channel, long amount) {
     // 引数バリデーション
     // 0以下の不正な加算値をガードし、意図しない減算や無駄な更新をスキップ
     if (tenantId == null
@@ -280,7 +280,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
 
     Map<String, AttributeValue> key = new HashMap<>();
     key.put("partitionKey", AttributeValue.builder().s(tenantId + "#" + yearMonth).build());
-    key.put("sortKey", AttributeValue.builder().s(channel.getSortKeyValue()).build());
+    key.put("sortKey", AttributeValue.builder().s(channel.getValue()).build());
 
     Map<String, String> expressionAttributeNames = new HashMap<>();
     // 親クラス仕様に準拠した最終更新日時属性
@@ -298,8 +298,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
             .build());
     expressionAttributeValues.put(":tid", AttributeValue.builder().s(tenantId).build());
     expressionAttributeValues.put(":ym", AttributeValue.builder().s(yearMonth).build());
-    expressionAttributeValues.put(
-        ":ct", AttributeValue.builder().s(channel.getSortKeyValue()).build());
+    expressionAttributeValues.put(":ct", AttributeValue.builder().s(channel.getValue()).build());
     expressionAttributeValues.put(
         ":inc", AttributeValue.builder().n(String.valueOf(amount)).build());
 
@@ -335,6 +334,29 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
   }
 
   /**
+   * 現在の月（JST）のテナントの件数を、区分の合計で返します.
+   *
+   * <p>取込の入口と Web API の判定に使う。件数を読めなかった場合（DynamoDB の障害、未処理のキーがある場合、引数が無効な場合）は、取込を止めないように WARN ログを出して
+   * null を返す（fail-open）。呼び出し側は null のとき、停止も通知もしない。
+   *
+   * @param tenantId テナントID
+   * @return EMAIL・LINE・WEB の当月の件数の合計。読めなかった場合は null
+   */
+  public static Long sumOfCurrentMonthOrNull(final String tenantId) {
+    String yearMonth = new OriginalDateTime().getYYYYMM();
+    try {
+      return sumOfMonth(tenantId, yearMonth);
+    } catch (RuntimeException e) {
+      log.warn(
+          "月次取込数の読み取りに失敗したため、件数を不明として取込を通します（fail-open）: tenantId={}, yearMonth={}",
+          tenantId,
+          yearMonth,
+          e);
+      return null;
+    }
+  }
+
+  /**
    * 指定年月のテナントの件数を、区分の合計で返します.
    *
    * <p>EMAIL・LINE・WEB の 3 キーを、1 回の BatchGetItem で結果整合性の読み取りにより取得して合計する。 件数の項目が無い区分は 0 件として数える。
@@ -353,13 +375,13 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
     }
     String tableName = resolveTableName();
     List<Map<String, AttributeValue>> keys = new ArrayList<>();
-    for (MonthlyIngestChannel channel : MonthlyIngestChannel.values()) {
+    for (ChannelType channel : ChannelType.values()) {
       keys.add(
           Map.of(
               "partitionKey",
               AttributeValue.builder().s(tenantId + "#" + yearMonth).build(),
               "sortKey",
-              AttributeValue.builder().s(channel.getSortKeyValue()).build()));
+              AttributeValue.builder().s(channel.getValue()).build()));
     }
     BatchGetItemRequest request =
         BatchGetItemRequest.builder()

@@ -1,5 +1,7 @@
 package copel.sesproductpackage.core.unit;
 
+import copel.sesproductpackage.core.internal.SesAiAssistantWebAppNotifierRequestEntity;
+
 /**
  * 月次取込上限に対する取込状況の区分.
  *
@@ -28,6 +30,12 @@ public enum IngestLimitLevel {
 
   /** 通知の本文の書式。 %d の順に件数と上限を埋め、本文中の % は %% と書く。停止の本文は件数を含まないため、引数は使われない。 NONE は通知しないため null。 */
   private final String notificationBodyFormat;
+
+  /** 通知のタイトル。 区分によらず同じ文言にする。 */
+  private static final String NOTIFICATION_TITLE = "取込上限のお知らせ";
+
+  /** 通知をタップしたときの遷移先。 */
+  private static final String NOTIFICATION_URL = "/";
 
   /**
    * コンストラクタ.
@@ -79,5 +87,27 @@ public enum IngestLimitLevel {
    */
   public String getNotificationTag() {
     return notificationTag;
+  }
+
+  /**
+   * 1人の利用者に送る通知のリクエストを作ります.
+   *
+   * <p>タイトル、本文、タグ、遷移先は区分ごとに決まるため、この区分の値から作る。NONE は通知しない区分であり、タグと本文を持たないため呼び出さないこと。
+   *
+   * @param userId 通知を受け取るユーザーID
+   * @param count 件数（加算後）
+   * @param limit 上限
+   * @return 通知のリクエスト
+   */
+  public SesAiAssistantWebAppNotifierRequestEntity buildNotificationRequest(
+      final String userId, final long count, final long limit) {
+    return new SesAiAssistantWebAppNotifierRequestEntity(
+        userId,
+        NOTIFICATION_TITLE,
+        buildNotificationBody(count, limit),
+        null,
+        null,
+        notificationTag,
+        NOTIFICATION_URL);
   }
 }
