@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
+import java.time.Duration;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Nested;
@@ -23,6 +24,7 @@ import org.mockito.MockedStatic;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClientBuilder;
@@ -238,6 +240,34 @@ class DynamoDbClientFactoryTest {
         withBuilder(builder, () -> DynamoDbClientFactory.create(null, NO_ENVIRONMENT));
 
         verify(builder, never()).endpointOverride(any(URI.class));
+      }
+    }
+  }
+
+  @Nested
+  class createForCountRead {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 件数の読み取り用のクライアントに、1 試行 1 秒と呼び出し全体 2 秒の時間制限を付けることを確かめる。 取込の入口で件数の読み取りが遅れても、取込を長く待たせないためである。
+       *
+       * @given エンドポイントは実行環境の既定値、環境変数は未設定
+       * @when createForCountRead を実行する
+       * @then 1 試行の時間制限 1 秒と呼び出し全体の時間制限 2 秒を設定したクライアントを生成する
+       */
+      @Test
+      void 件数の読み取りの場合_時間制限を付けたクライアントを返す() {
+        DynamoDbClientBuilder builder = mockBuilder();
+
+        withBuilder(builder, DynamoDbClientFactory::createForCountRead);
+
+        ArgumentCaptor<ClientOverrideConfiguration> captor =
+            ArgumentCaptor.forClass(ClientOverrideConfiguration.class);
+        verify(builder).overrideConfiguration(captor.capture());
+        assertThat(captor.getValue().apiCallAttemptTimeout()).contains(Duration.ofSeconds(1));
+        assertThat(captor.getValue().apiCallTimeout()).contains(Duration.ofSeconds(2));
       }
     }
   }

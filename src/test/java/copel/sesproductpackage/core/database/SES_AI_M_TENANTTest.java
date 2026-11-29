@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
+import copel.sesproductpackage.core.ingestlimit.MonthlyIngestLimitPolicy;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.tools.testsupport.db.JdbcMocks;
 import copel.sesproductpackage.tools.testsupport.db.MockDbConnection;
@@ -42,7 +43,8 @@ class SES_AI_M_TENANTTest {
     "match_must_level",
     "match_want_level",
     "register_date",
-    "register_user"
+    "register_user",
+    "monthly_ingest_limit"
   };
 
   /**
@@ -113,7 +115,7 @@ class SES_AI_M_TENANTTest {
        * @given テナントIDが "T001"、テナント名が "テナントA"、ステータス区分が "01"、登録日時が "2026-01-15 10:00:00"、登録ユーザーが
        *     "U001"
        * @when insert を接続で実行する
-       * @then 7個の列を含むINSERT文を準備し、テナント情報を設定して1件を返す
+       * @then 8個の列を含むINSERT文を準備し、テナント情報を設定して1件を返し、月次取込上限に nullを設定する
        */
       @MockDbConnection
       @Test
@@ -130,13 +132,33 @@ class SES_AI_M_TENANTTest {
         verify(connection)
             .prepareStatement(
                 "INSERT INTO SES_AI_M_TENANT (tenant_id, tenant_name, tenant_status_cd,"
-                    + " match_must_level, match_want_level, register_date, register_user)"
-                    + " VALUES (?, ?, ?, ?, ?, ?, ?)");
+                    + " match_must_level, match_want_level, register_date, register_user,"
+                    + " monthly_ingest_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         verify(statement).setString(1, TENANT_ID);
         verify(statement).setString(2, "テナントA");
         verify(statement).setString(3, "01");
         verify(statement).setTimestamp(6, Timestamp.valueOf(REGISTER_DATE_TEXT));
         verify(statement).setString(7, "U001");
+        verify(statement).setObject(8, null);
+      }
+
+      /**
+       * 月次取込上限を指定して登録すると、上限の値を登録することを確かめる。 テナントごとの取込上限は登録時に保存する必要があるためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 1000、更新件数が 1 件
+       * @when insert を接続で実行する
+       * @then 月次取込上限の位置に 1000 を設定し、1件を返す
+       */
+      @MockDbConnection
+      @Test
+      void 月次取込上限が指定されている場合_上限の値を設定して1件を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement = stubUpdate(connection, 1);
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+        tenant.setMonthlyIngestLimit(1000L);
+
+        assertThat(tenant.insert(connection)).isEqualTo(1);
+
+        verify(statement).setObject(8, 1000L);
       }
 
       /**
@@ -233,9 +255,10 @@ class SES_AI_M_TENANTTest {
       /**
        * テナントIDが一致する行の項目とマッチング強度を読み込むことを確かめる。 画面で編集する前に、保存済みのテナント情報とマッチング強度を読み込む必要がある。
        *
-       * @given テナントIDが "T001"、SELECT の結果が 1 行、テナント名 "テナントA"、ステータス区分 "01"、必須 PartiallyMet、尚可 NotMet
+       * @given テナントIDが "T001"、SELECT の結果が 1 行、テナント名 "テナントA"、ステータス区分 "01"、必須 PartiallyMet、尚可
+       *     NotMet、月次取込上限 1000
        * @when selectByPk を接続で実行する
-       * @then trueを返し、テナント名、ステータス区分、必須と尚可のマッチング強度を読み込む
+       * @then trueを返し、テナント名、ステータス区分、必須と尚可のマッチング強度、月次取込上限 1000 を読み込む
        */
       @MockDbConnection
       @Test
@@ -244,7 +267,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    1000L)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
 
@@ -254,6 +285,7 @@ class SES_AI_M_TENANTTest {
         assertThat(tenant.getTenantStatusCd()).isEqualTo("01");
         assertThat(tenant.getMatchMustLevel()).isEqualTo(EvaluateType.PartiallyMet);
         assertThat(tenant.getMatchWantLevel()).isEqualTo(EvaluateType.NotMet);
+        assertThat(tenant.getMonthlyIngestLimit()).isEqualTo(1000L);
       }
 
       /**
@@ -292,7 +324,7 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", null, null, REGISTER_DATE_TEXT, "U001")
+                .row(TENANT_ID, "テナントA", "01", null, null, REGISTER_DATE_TEXT, "U001", 1000L)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
 
@@ -300,6 +332,37 @@ class SES_AI_M_TENANTTest {
 
         assertThat(tenant.getMatchMustLevel()).isNull();
         assertThat(tenant.getMatchWantLevel()).isNull();
+      }
+
+      /**
+       * 月次取込上限の列が NULL の行を読み込む場合に、上限を null として読み込むことを確かめる。 NULL は無制限として扱うため、0 のような値に変換しない。
+       *
+       * @given テナントIDが "T001"、SELECT の結果が 1 行で月次取込上限が NULL
+       * @when selectByPk を接続で実行する
+       * @then trueを返し、月次取込上限を null のまま読み込む
+       */
+      @MockDbConnection
+      @Test
+      void 月次取込上限が未設定の行の場合_上限をnullで読み込んでtrueを返す(final Connection connection) throws SQLException {
+        JdbcMocks.stubQuery(
+            connection,
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "FullyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
+                .build());
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+
+        assertThat(tenant.selectByPk(connection)).isTrue();
+
+        assertThat(tenant.getMonthlyIngestLimit()).isNull();
       }
 
       /**
@@ -329,11 +392,12 @@ class SES_AI_M_TENANTTest {
     class 正常系 {
 
       /**
-       * テナントIDが一致する行のテナント名、ステータス区分、マッチング強度を更新することを確かめる。 テナント情報とテナントごとの絞り込みの強さの変更を保存する。
+       * テナントIDが一致する行のテナント名、ステータス区分、マッチング強度、月次取込上限を更新することを確かめる。 テナント情報と上限の変更を保存する。
        *
-       * @given テナントIDが "T001"、テナント名が "テナントB"、ステータス区分が "02"、必須が PartiallyMet、尚可が FullyMet、更新件数が 1 件
+       * @given テナントIDが "T001"、テナント名が "テナントB"、ステータス区分が "02"、必須が PartiallyMet、尚可が FullyMet、月次取込上限が
+       *     2000、更新件数が 1 件
        * @when updateByPk を接続で実行する
-       * @then テナント名、ステータス区分、必須、尚可、テナントIDの順に設定して更新し、trueを返す
+       * @then テナント名、ステータス区分、必須、尚可、月次取込上限、テナントIDの順に設定して更新し、trueを返す
        */
       @MockDbConnection
       @Test
@@ -344,18 +408,21 @@ class SES_AI_M_TENANTTest {
         tenant.setTenantStatusCd("02");
         tenant.setMatchMustLevel(EvaluateType.PartiallyMet);
         tenant.setMatchWantLevel(EvaluateType.FullyMet);
+        tenant.setMonthlyIngestLimit(2000L);
 
         assertThat(tenant.updateByPk(connection)).isTrue();
 
         verify(connection)
             .prepareStatement(
                 "UPDATE SES_AI_M_TENANT SET tenant_name = ?, tenant_status_cd = ?,"
-                    + " match_must_level = ?, match_want_level = ? WHERE tenant_id = ?");
+                    + " match_must_level = ?, match_want_level = ?, monthly_ingest_limit = ?"
+                    + " WHERE tenant_id = ?");
         verify(statement).setString(1, "テナントB");
         verify(statement).setString(2, "02");
         verify(statement).setString(3, "PartiallyMet");
         verify(statement).setString(4, "FullyMet");
-        verify(statement).setString(5, TENANT_ID);
+        verify(statement).setObject(5, 2000L);
+        verify(statement).setString(6, TENANT_ID);
       }
     }
 
@@ -647,7 +714,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "02", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "02",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
         assertThat(tenant.selectByPk(connection)).isTrue();
@@ -670,7 +745,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
         assertThat(tenant.selectByPk(connection)).isTrue();
@@ -714,6 +797,53 @@ class SES_AI_M_TENANTTest {
         assertThat(tenant.selectByPk(connection)).isFalse();
 
         assertThat(tenant.isSuspended()).isFalse();
+      }
+    }
+  }
+
+  @Nested
+  class toMonthlyIngestLimitPolicy {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 上限が設定されたテナントから、その上限を持つ判定クラスを作ることを確かめる。 判定クラスの上限は、手動停止の判定で読んだテナントの行から作るためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 1000
+       * @when toMonthlyIngestLimitPolicy を実行する
+       * @then 上限 1000 を持ち、無制限ではない判定クラスを返す
+       */
+      @Test
+      void 上限が設定されている場合_上限を持つ判定クラスを返す() {
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+        tenant.setMonthlyIngestLimit(1000L);
+
+        MonthlyIngestLimitPolicy policy = tenant.toMonthlyIngestLimitPolicy();
+
+        assertThat(policy.getMonthlyIngestLimit()).isEqualTo(1000L);
+        assertThat(policy.isUnlimited()).isFalse();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 上限が未設定のテナントから作った判定クラスが無制限になることを確かめる。 上限が NULL のテナントは停止も通知もしないという仕様を守るためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が null
+       * @when toMonthlyIngestLimitPolicy を実行する
+       * @then 上限を null のまま持ち、無制限の判定クラスを返す
+       */
+      @Test
+      void 上限が未設定の場合_無制限の判定クラスを返す() {
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+
+        MonthlyIngestLimitPolicy policy = tenant.toMonthlyIngestLimitPolicy();
+
+        assertThat(policy.getMonthlyIngestLimit()).isNull();
+        assertThat(policy.isUnlimited()).isTrue();
       }
     }
   }

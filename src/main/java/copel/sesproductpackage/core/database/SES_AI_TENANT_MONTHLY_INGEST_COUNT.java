@@ -2,15 +2,17 @@ package copel.sesproductpackage.core.database;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import copel.sesproductpackage.core.database.SES_AI_M_INGEST_ROUTE.ChannelType;
 import copel.sesproductpackage.core.database.base.DynamoDb;
 import copel.sesproductpackage.core.database.base.DynamoDbClientFactory;
+import copel.sesproductpackage.core.unit.MonthlyIngestChannel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.core.util.ApplicationClock;
 import copel.sesproductpackage.core.util.Properties;
 import copel.sesproductpackage.core.util.SsmParameterKey;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import lombok.Data;
@@ -23,12 +25,20 @@ import software.amazon.awssdk.enhanced.dynamodb.mapper.annotations.DynamoDbParti
 import software.amazon.awssdk.enhanced.dynamodb.mapper.annotations.DynamoDbSortKey;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 
 /**
  * テナント別月次受信集計情報テーブル（SES_AI_TENANT_MONTHLY_INGEST_COUNT）のエンティティクラス.
  *
- * <p>テナントごと・年月別・チャネル別のメッセージ受信件数を集計・管理します。 各テナントの月間受信上限チェックや利用状況モニタリングなどの用途で利用されます。
+ * <p>テナントごと・年月別・区分（EMAIL / LINE / WEB）別のメッセージ受信件数を集計・管理します。 月次の取込上限の判定（{@link #sumOfMonth(String,
+ * String)}）と通知に使います。
+ *
+ * <p>区分には {@link MonthlyIngestChannel} を使います。取込ルートの区分（ChannelType）には WEB を含めません。
  *
  * @author Copel Co., Ltd.
  */
@@ -44,14 +54,17 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
   /** デフォルトテーブル名. */
   public static final String DEFAULT_TABLE_NAME = "SES_AI_TENANT_MONTHLY_INGEST_COUNT";
 
+  /** 件数の属性名。 予約語のため、式では名前の置換（#cnt）を使う。 */
+  private static final String COUNT_ATTRIBUTE = "count";
+
   /** 【PK】 テナントID. */
   private String tenantId;
 
   /** 【PK】 年月（YYYYMM形式）. */
   private String yearMonth;
 
-  /** 【SK】 チャネル種別（EMAIL / LINE）. 文字列ではなくEnumを使用することで型安全性を確保し、不正なチャネル名の混入を防止します。 */
-  private ChannelType channelType;
+  /** 【SK】 月次集計の区分（EMAIL / LINE / WEB）. 列挙子名の文字列をソートキーに保存する。既存データの EMAIL と LINE は同じ文字列のまま。 */
+  private MonthlyIngestChannel channelType;
 
   /** 受信カウント. */
   private Long count = 0L;
@@ -60,6 +73,9 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
 
   /** 低レベル DynamoDbClient の静的キャッシュ. */
   private static DynamoDbClient dynamoDbClient;
+
+  /** 件数の読み取り用の低レベル DynamoDbClient の静的キャッシュ（時間制限あり）. */
+  private static DynamoDbClient countReadDynamoDbClient;
 
   /** コンストラクタ. */
   public SES_AI_TENANT_MONTHLY_INGEST_COUNT() {
@@ -102,18 +118,53 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
     dynamoDbClient = client;
   }
 
+  /**
+   * 件数の読み取り用の DynamoDbClient を取得します（遅延初期化・静的キャッシュ）.
+   *
+   * <p>時間制限を付けたクライアントを使う。加算用の {@link #getDynamoDbClient()} とは別に持つ。取込の入口で件数を読むときに、DynamoDB
+   * の遅延で取込を長く待たせないためである。
+   *
+   * @return 件数の読み取り用の DynamoDbClient
+   */
+  public static synchronized DynamoDbClient getCountReadDynamoDbClient() {
+    if (countReadDynamoDbClient == null) {
+      countReadDynamoDbClient = DynamoDbClientFactory.createForCountRead();
+    }
+    return countReadDynamoDbClient;
+  }
+
+  /**
+   * 件数の読み取り用の DynamoDbClient を設定します（テスト・DI用）.
+   *
+   * @param client DynamoDbClient
+   */
+  public static synchronized void setCountReadDynamoDbClient(DynamoDbClient client) {
+    countReadDynamoDbClient = client;
+  }
+
+  /**
+   * パーティションキー（テナントIDと年月を # で連結した値）を返します.
+   *
+   * @return パーティションキー
+   */
   @DynamoDbPartitionKey
   @DynamoDbAttribute("partitionKey")
   public String getPartitionKey() {
     return this.tenantId + "#" + this.yearMonth;
   }
 
+  /**
+   * ソートキー（区分の列挙子名）を返します.
+   *
+   * @return ソートキー。区分が未設定の場合は null
+   */
   @DynamoDbSortKey
   @DynamoDbAttribute("sortKey")
   public String getSortKey() {
-    return this.channelType != null ? this.channelType.getValue() : null;
+    return this.channelType != null ? this.channelType.getSortKeyValue() : null;
   }
 
+  /** このインスタンスの内容を DynamoDB に保存します。必須の項目が揃っていない場合は何もしません。 */
   @Override
   public void save() {
     if (this.tenantId == null
@@ -128,6 +179,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
     this.table.putItem(this);
   }
 
+  /** このインスタンスのキーに対応するレコードを DynamoDB から削除します。必須の項目が揃っていない場合は何もしません。 */
   @Override
   public void delete() {
     if (this.tenantId == null
@@ -141,6 +193,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
         Key.builder().partitionValue(this.getPartitionKey()).sortValue(this.getSortKey()).build());
   }
 
+  /** このインスタンスのキーに対応する最新のレコードを DynamoDB から取得し、フィールドを上書きします。必須の項目が揃っていない場合は何もしません。 */
   @Override
   public void fetch() {
     if (this.tenantId == null
@@ -173,55 +226,61 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
    * 現在年月（JST基準）のメッセージ受信カウントをアトミックに 1 加算します.
    *
    * @param tenantId テナントID
-   * @param channelType チャネル種別（ChannelType）
+   * @param channel 月次集計の区分
+   * @return 加算後の件数。加算できなかった（引数が無効）場合は null
    */
-  public static void increment(String tenantId, ChannelType channelType) {
-    increment(tenantId, channelType, 1L);
+  public static Long increment(String tenantId, MonthlyIngestChannel channel) {
+    return increment(tenantId, channel, 1L);
   }
 
   /**
    * 現在年月（JST基準）のメッセージ受信カウントを指定量アトミックに加算します.
    *
    * @param tenantId テナントID
-   * @param channelType チャネル種別（ChannelType）
+   * @param channel 月次集計の区分
    * @param amount 加算量
+   * @return 加算後の件数。加算できなかった（引数が無効）場合は null
    */
-  public static void increment(String tenantId, ChannelType channelType, long amount) {
+  public static Long increment(String tenantId, MonthlyIngestChannel channel, long amount) {
     OriginalDateTime nowDt = new OriginalDateTime();
-    increment(tenantId, nowDt.getYYYYMM(), channelType, amount);
+    return increment(tenantId, nowDt.getYYYYMM(), channel, amount);
   }
 
   /**
-   * 指定年月のメッセージ受信カウントをアトミックに加算します. チャネル種別にChannelType Enumを使用することで型安全性を確保し、不正なチャネル名の混入を防止します.
+   * 指定年月のメッセージ受信カウントをアトミックに加算し、加算後の件数を返します.
+   *
+   * <p>加算後の件数は DynamoDB の更新結果（UPDATED_NEW）から取り出す。呼び出し側は、この件数の前後で閾値を跨いだかを判定して通知する。 無効な引数の場合は加算せず
+   * null を返す。加算に失敗した場合は例外をそのまま投げる（呼び出し側で WARN ログを出して取込を続ける）。
    *
    * @param tenantId テナントID
    * @param yearMonth 年月（YYYYMM）
-   * @param channelType チャネル種別（ChannelType）
+   * @param channel 月次集計の区分
    * @param amount 加算量
+   * @return 加算後の件数。加算できなかった（引数が無効、または更新結果に件数が無い）場合は null
    */
-  public static void increment(
-      String tenantId, String yearMonth, ChannelType channelType, long amount) {
+  public static Long increment(
+      String tenantId, String yearMonth, MonthlyIngestChannel channel, long amount) {
     // 引数バリデーション
     // 0以下の不正な加算値をガードし、意図しない減算や無駄な更新をスキップ
     if (tenantId == null
         || tenantId.isBlank()
         || yearMonth == null
         || yearMonth.isBlank()
-        || channelType == null
+        || channel == null
         || amount <= 0) {
       log.warn(
-          "increment skipped due to invalid arguments: tenantId={}, yearMonth={}, channelType={}, "
+          "increment skipped due to invalid arguments: tenantId={}, yearMonth={}, channel={}, "
               + "amount={}",
           tenantId,
           yearMonth,
-          channelType,
+          channel,
           amount);
-      return;
+      return null;
     }
 
     Map<String, AttributeValue> key = new HashMap<>();
     key.put("partitionKey", AttributeValue.builder().s(tenantId + "#" + yearMonth).build());
-    key.put("sortKey", AttributeValue.builder().s(channelType.getValue()).build());
+    key.put("sortKey", AttributeValue.builder().s(channel.getSortKeyValue()).build());
 
     Map<String, String> expressionAttributeNames = new HashMap<>();
     // 親クラス仕様に準拠した最終更新日時属性
@@ -229,7 +288,7 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
     expressionAttributeNames.put("#tid", "tenantId");
     expressionAttributeNames.put("#ym", "yearMonth");
     expressionAttributeNames.put("#ct", "channelType");
-    expressionAttributeNames.put("#cnt", "count");
+    expressionAttributeNames.put("#cnt", COUNT_ATTRIBUTE);
 
     Map<String, AttributeValue> expressionAttributeValues = new HashMap<>();
     expressionAttributeValues.put(
@@ -240,11 +299,12 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
     expressionAttributeValues.put(":tid", AttributeValue.builder().s(tenantId).build());
     expressionAttributeValues.put(":ym", AttributeValue.builder().s(yearMonth).build());
     expressionAttributeValues.put(
-        ":ct", AttributeValue.builder().s(channelType.getValue()).build());
+        ":ct", AttributeValue.builder().s(channel.getSortKeyValue()).build());
     expressionAttributeValues.put(
         ":inc", AttributeValue.builder().n(String.valueOf(amount)).build());
 
     // 受信件数を高速かつアトミックに加算するため、DynamoDbClientのUpdateItemを使用
+    // 加算後の件数を返すため、更新後の値（UPDATED_NEW）を受け取る
     UpdateItemRequest updateItemRequest =
         UpdateItemRequest.builder()
             .tableName(resolveTableName())
@@ -254,20 +314,78 @@ public class SES_AI_TENANT_MONTHLY_INGEST_COUNT
                     + "#ct = if_not_exists(#ct, :ct) ADD #cnt :inc")
             .expressionAttributeNames(expressionAttributeNames)
             .expressionAttributeValues(expressionAttributeValues)
+            .returnValues(ReturnValue.UPDATED_NEW)
             .build();
 
     try {
-      getDynamoDbClient().updateItem(updateItemRequest);
+      UpdateItemResponse response = getDynamoDbClient().updateItem(updateItemRequest);
+      AttributeValue updatedCount = response.attributes().get(COUNT_ATTRIBUTE);
+      return updatedCount == null ? null : Long.parseLong(updatedCount.n());
     } catch (Exception e) {
       log.error(
-          "Failed to increment monthly ingest count: tenantId={}, yearMonth={}, channelType={}, "
+          "Failed to increment monthly ingest count: tenantId={}, yearMonth={}, channel={}, "
               + "amount={}",
           tenantId,
           yearMonth,
-          channelType,
+          channel,
           amount,
           e);
       throw e;
     }
+  }
+
+  /**
+   * 指定年月のテナントの件数を、区分の合計で返します.
+   *
+   * <p>EMAIL・LINE・WEB の 3 キーを、1 回の BatchGetItem で結果整合性の読み取りにより取得して合計する。 件数の項目が無い区分は 0 件として数える。
+   * 取得しきれなかったキー（未処理のキー）がある場合は、少なく数えないように例外を投げる。
+   *
+   * @param tenantId テナントID
+   * @param yearMonth 年月（YYYYMM）
+   * @return EMAIL・LINE・WEB の件数の合計
+   * @throws IllegalArgumentException テナントIDまたは年月が未設定の場合
+   * @throws IllegalStateException 未処理のキーがある場合
+   */
+  public static long sumOfMonth(final String tenantId, final String yearMonth) {
+    if (tenantId == null || tenantId.isBlank() || yearMonth == null || yearMonth.isBlank()) {
+      throw new IllegalArgumentException(
+          "テナントIDと年月を指定してください: tenantId=" + tenantId + ", yearMonth=" + yearMonth);
+    }
+    String tableName = resolveTableName();
+    List<Map<String, AttributeValue>> keys = new ArrayList<>();
+    for (MonthlyIngestChannel channel : MonthlyIngestChannel.values()) {
+      keys.add(
+          Map.of(
+              "partitionKey",
+              AttributeValue.builder().s(tenantId + "#" + yearMonth).build(),
+              "sortKey",
+              AttributeValue.builder().s(channel.getSortKeyValue()).build()));
+    }
+    BatchGetItemRequest request =
+        BatchGetItemRequest.builder()
+            .requestItems(
+                Map.of(
+                    tableName,
+                    KeysAndAttributes.builder()
+                        .keys(keys)
+                        .projectionExpression("#cnt")
+                        .expressionAttributeNames(Map.of("#cnt", COUNT_ATTRIBUTE))
+                        .build()))
+            .build();
+
+    BatchGetItemResponse response = getCountReadDynamoDbClient().batchGetItem(request);
+    if (!response.unprocessedKeys().isEmpty()) {
+      throw new IllegalStateException(
+          "月次取込数の読み取りで未処理のキーがあるため、件数を確定できません: tenantId=" + tenantId + ", yearMonth=" + yearMonth);
+    }
+    long total = 0L;
+    for (Map<String, AttributeValue> item :
+        response.responses().getOrDefault(tableName, List.of())) {
+      AttributeValue count = item.get(COUNT_ATTRIBUTE);
+      if (count != null) {
+        total += Long.parseLong(count.n());
+      }
+    }
+    return total;
   }
 }

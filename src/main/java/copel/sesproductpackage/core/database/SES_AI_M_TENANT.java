@@ -4,6 +4,7 @@ import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
 import copel.sesproductpackage.core.database.base.Column;
 import copel.sesproductpackage.core.database.base.EntityBase;
+import copel.sesproductpackage.core.ingestlimit.MonthlyIngestLimitPolicy;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.core.unit.TenantStatus;
 import java.sql.Connection;
@@ -32,17 +33,19 @@ public class SES_AI_M_TENANT extends EntityBase {
   /** INSERT文. */
   private static final String INSERT_SQL =
       "INSERT INTO SES_AI_M_TENANT (tenant_id, tenant_name, tenant_status_cd, match_must_level, "
-          + "match_want_level, register_date, register_user) VALUES (?, ?, ?, ?, ?, ?, ?)";
+          + "match_want_level, register_date, register_user, monthly_ingest_limit) "
+          + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
   /** SELECT文. */
   private static final String SELECT_SQL =
       "SELECT tenant_id, tenant_name, tenant_status_cd, match_must_level, match_want_level, "
-          + "register_date, register_user FROM SES_AI_M_TENANT WHERE tenant_id = ?";
+          + "register_date, register_user, monthly_ingest_limit FROM SES_AI_M_TENANT "
+          + "WHERE tenant_id = ?";
 
   /** UPDATE文. */
   private static final String UPDATE_SQL =
       "UPDATE SES_AI_M_TENANT SET tenant_name = ?, tenant_status_cd = ?, match_must_level = ?, "
-          + "match_want_level = ? WHERE tenant_id = ?";
+          + "match_want_level = ?, monthly_ingest_limit = ? WHERE tenant_id = ?";
 
   /** DELETE文. */
   private static final String DELETE_SQL = "DELETE FROM SES_AI_M_TENANT WHERE tenant_id = ?";
@@ -64,6 +67,13 @@ public class SES_AI_M_TENANT extends EntityBase {
   private EvaluateType matchWantLevel = EvaluateType.NotMet;
 
   /**
+   * 月次取込上限数 / monthly_ingest_limit. NULL は無制限。1 以上の整数で上限とする。0 以下が入っていても無制限として扱う（{@link
+   * MonthlyIngestLimitPolicy}）。
+   */
+  @Column(physicalName = "monthly_ingest_limit", logicalName = "月次取込上限数")
+  private Long monthlyIngestLimit;
+
+  /**
    * テナント情報を1件登録する。テナントIDが主キーのため、テナント条件は付けない。
    *
    * @param connection DBコネクション
@@ -83,6 +93,7 @@ public class SES_AI_M_TENANT extends EntityBase {
           stmt.setString(5, this.matchWantLevel == null ? null : this.matchWantLevel.name());
           stmt.setTimestamp(6, this.registerDate == null ? null : this.registerDate.toTimestamp());
           stmt.setString(7, this.registerUser);
+          stmt.setObject(8, this.monthlyIngestLimit);
         },
         "SES_AI_M_TENANT.insert");
   }
@@ -113,6 +124,10 @@ public class SES_AI_M_TENANT extends EntityBase {
           this.matchWantLevel = wantLevel == null ? null : EvaluateType.valueOf(wantLevel);
           this.registerDate = new OriginalDateTime(rs.getString("register_date"));
           this.registerUser = rs.getString("register_user");
+          this.monthlyIngestLimit =
+              rs.getObject("monthly_ingest_limit") != null
+                  ? rs.getLong("monthly_ingest_limit")
+                  : null;
         },
         "SES_AI_M_TENANT.selectByPk");
   }
@@ -120,7 +135,7 @@ public class SES_AI_M_TENANT extends EntityBase {
   /**
    * テナントIDが一致するテナント情報のテナント名、ステータス区分、マッチング強度を更新する。
    *
-   * <p>マッチング強度も更新するため、呼び出し側は selectByPk で読み込んだ後に変更すること。未設定のまま呼ぶと初期値で上書きされる。
+   * <p>マッチング強度と月次取込上限も更新するため、呼び出し側は selectByPk で読み込んだ後に変更すること。未設定のまま呼ぶと初期値（上限は NULL）で上書きされる。
    *
    * @param connection DBコネクション
    * @return 更新件数が1件以上の場合 true
@@ -139,7 +154,8 @@ public class SES_AI_M_TENANT extends EntityBase {
           stmt.setString(2, this.tenantStatusCd);
           stmt.setString(3, this.matchMustLevel == null ? null : this.matchMustLevel.name());
           stmt.setString(4, this.matchWantLevel == null ? null : this.matchWantLevel.name());
-          stmt.setString(5, this.tenantId);
+          stmt.setObject(5, this.monthlyIngestLimit);
+          stmt.setString(6, this.tenantId);
         },
         "SES_AI_M_TENANT.updateByPk");
   }
@@ -191,5 +207,16 @@ public class SES_AI_M_TENANT extends EntityBase {
    */
   public boolean isSuspended() {
     return TenantStatus.getEnum(this.tenantStatusCd).isSuspended();
+  }
+
+  /**
+   * テナントの月次取込上限から、取込状況の判定クラスを作ります.
+   *
+   * <p>手動停止の判定で読み込んだ行から作る。上限の判定に使う値は、この行の月次取込上限（NULL は無制限）である。
+   *
+   * @return テナントIDと月次取込上限を持つ判定クラス
+   */
+  public MonthlyIngestLimitPolicy toMonthlyIngestLimitPolicy() {
+    return new MonthlyIngestLimitPolicy(this.tenantId, this.monthlyIngestLimit);
   }
 }

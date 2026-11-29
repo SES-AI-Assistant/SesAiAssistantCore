@@ -18,7 +18,7 @@ public class SES_AI_M_TENANTLot extends EntityLotBase<SES_AI_M_TENANT> {
   /** 全件SELECT文. */
   private static final String SELECT_ALL_SQL =
       "SELECT tenant_id, tenant_name, tenant_status_cd, match_must_level, match_want_level, "
-          + "register_date, register_user FROM SES_AI_M_TENANT";
+          + "register_date, register_user, monthly_ingest_limit FROM SES_AI_M_TENANT";
 
   public SES_AI_M_TENANTLot() {
     super();
@@ -70,6 +70,10 @@ public class SES_AI_M_TENANTLot extends EntityLotBase<SES_AI_M_TENANT> {
     tenant.setMatchWantLevel(wantLevel == null ? null : EvaluateType.valueOf(wantLevel));
     tenant.setRegisterDate(new OriginalDateTime(resultSet.getString("register_date")));
     tenant.setRegisterUser(resultSet.getString("register_user"));
+    tenant.setMonthlyIngestLimit(
+        resultSet.getObject("monthly_ingest_limit") != null
+            ? resultSet.getLong("monthly_ingest_limit")
+            : null);
     return tenant;
   }
 }
