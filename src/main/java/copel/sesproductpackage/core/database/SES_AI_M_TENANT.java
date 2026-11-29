@@ -1,16 +1,12 @@
 package copel.sesproductpackage.core.database;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
 import copel.sesproductpackage.core.database.base.Column;
 import copel.sesproductpackage.core.database.base.EntityBase;
-import copel.sesproductpackage.core.internal.SesAiAssistantWebAppNotifierSqsEntity;
 import copel.sesproductpackage.core.unit.IngestLimitLevel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
-import copel.sesproductpackage.core.unit.Permission;
 import copel.sesproductpackage.core.unit.TenantStatus;
-import copel.sesproductpackage.core.util.DBConnection;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
@@ -25,8 +21,7 @@ import lombok.extern.slf4j.Slf4j;
  * <p>マッチング強度（必須・尚可）は {@link EvaluateType} の列挙名の文字列で保存する。NotMet と NULL は制限なしとして扱う（{@link
  * #toFilteringRules()}）。
  *
- * <p>月次取込上限（{@link
- * #getMonthlyIngestLimit()}）に対する判定と、閾値を跨いだときの通知もこのクラスで行う。上限は自分の列の値であり、判定は自分のメソッドで行う。
+ * <p>月次取込上限（{@link #getMonthlyIngestLimit()}）に対する取込状況の判定もこのクラスで行う。上限は自分の列の値であり、判定は自分のメソッドで行う。
  *
  * @author Copel Co., Ltd.
  */
@@ -37,9 +32,9 @@ import lombok.extern.slf4j.Slf4j;
 public class SES_AI_M_TENANT extends EntityBase {
 
   /**
-   * 閾値の判定順（高い順）。複数の閾値を一度に跨いだ場合に、最大の閾値だけを通知するため、高い閾値から調べる。
+   * 閾値の判定順（高い順）。複数の閾値を一度に跨いだ場合に、最大の閾値だけを返すため、高い閾値から調べる。
    *
-   * <p>例えば上限 1000 で 750 から 1000 に増えた場合、90% と 80% も跨いでいるが、停止（100%）の1件だけを通知する。
+   * <p>例えば上限 1000 で 750 から 1000 に増えた場合、90% と 80% も跨いでいるが、停止（100%）の1件だけを返す。
    */
   private static final List<IngestLimitLevel> ALERT_LEVELS_HIGH_FIRST =
       List.of(IngestLimitLevel.STOPPED, IngestLimitLevel.WARN90, IngestLimitLevel.WARN80);
@@ -287,51 +282,5 @@ public class SES_AI_M_TENANT extends EntityBase {
       }
     }
     return IngestLimitLevel.NONE;
-  }
-
-  /**
-   * 閾値を跨いだことを、テナントの管理者へ Web Push で通知します.
-   *
-   * <p>宛先は、このテナントのユーザーのうち {@link Permission#MANAGE_TENANT_SETTINGS} を持つ全員である。1 ユーザーに 1 メッセージを通知用の
-   * SQS へ送る。 呼び出し側は {@link #crossedLevel(long, long)} で閾値を跨いだと判定した後に呼ぶ。
-   *
-   * <p>通知の失敗は取込に影響させない。宛先の取得に失敗した場合と送信に失敗した場合は WARN ログを出すだけで、例外を投げず、再送もしない。
-   *
-   * <p>二重通知は仕様として許容する。通知済みのフラグを持たないため、並行して実行された 2 つの処理が同じ閾値を跨ぐと、同じ通知が 2 回届くことがある。 通知済みのフラグを DB
-   * に持つと、通知の失敗時に通知の記録と送信が食い違うため、割り切っている。
-   *
-   * <p>上限が有効（NULL ではなく 1 以上）な場合に、閾値の区分で呼ぶ。通知の本文に上限を埋めるため、上限が NULL の状態では呼ばないこと。
-   *
-   * @param level 跨いだ閾値の区分。NONE は呼ばない
-   * @param count 加算後の件数
-   */
-  public void notifyIngestLimit(final IngestLimitLevel level, final long count) {
-    SES_AI_WEBAPP_M_USERLot users = new SES_AI_WEBAPP_M_USERLot();
-    try (Connection connection = DBConnection.getConnection()) {
-      users.selectByPermission(connection, this.tenantId, Permission.MANAGE_TENANT_SETTINGS);
-    } catch (SQLException | ClassNotFoundException | RuntimeException e) {
-      // 接続の取得では、接続情報の初期化などで RuntimeException も起こりうるため、まとめて捕まえて取込を止めない
-      log.warn(
-          "取込上限の通知の宛先を取得できなかったため、通知しません: tenantId={}, tag={}",
-          this.tenantId,
-          level.getNotificationTag(),
-          e);
-      return;
-    }
-
-    for (SES_AI_WEBAPP_M_USER user : users) {
-      try {
-        new SesAiAssistantWebAppNotifierSqsEntity(
-                level.buildNotificationRequest(user.getUserId(), count, this.monthlyIngestLimit))
-            .sendMessage();
-      } catch (JsonProcessingException | RuntimeException e) {
-        log.warn(
-            "取込上限の通知の送信に失敗しました。再送はしません: tenantId={}, userId={}, tag={}",
-            this.tenantId,
-            user.getUserId(),
-            level.getNotificationTag(),
-            e);
-      }
-    }
   }
 }

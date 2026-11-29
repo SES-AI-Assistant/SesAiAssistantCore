@@ -119,6 +119,25 @@ class IngestLimitLevelTest {
       }
 
       /**
+       * 上限が小さい場合でも、80パーセントの区分では件数と上限を埋めた本文の通知を作ることを確かめる。 上限が 7 のように割り切れない値でも、閾値の境界の件数を利用者に伝えるためである。
+       *
+       * @given 区分が WARN80、利用者 "U001"、件数が 6、上限が 7
+       * @when buildNotificationRequest を利用者と件数と上限で実行する
+       * @then ユーザー "U001"、タイトル "取込上限のお知らせ"、6件と7件の80パーセントの本文、タグ ingest-limit-80、遷移先 "/" の通知を返す
+       */
+      @Test
+      void 上限が7の場合_6件と7件の80パーセントの通知を返す() {
+        SesAiAssistantWebAppNotifierRequestEntity request =
+            IngestLimitLevel.WARN80.buildNotificationRequest("U001", 6L, 7L);
+
+        assertThat(request.getUserId()).isEqualTo("U001");
+        assertThat(request.getTitle()).isEqualTo("取込上限のお知らせ");
+        assertThat(request.getBody()).isEqualTo("今月の取込数が上限の80%に達しました（6件/7件）。");
+        assertThat(request.getTag()).isEqualTo("ingest-limit-80");
+        assertThat(request.getUrl()).isEqualTo("/");
+      }
+
+      /**
        * 90パーセントの区分では、件数を埋めた本文とタグを持つ通知を作ることを確かめる。 80パーセントの通知と区別して、停止の前の警告を伝えるためである。
        *
        * @given 区分が WARN90、利用者 "U001"、件数が 900、上限が 1000

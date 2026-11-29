@@ -1,18 +1,10 @@
 package copel.sesproductpackage.core.database;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.atLeast;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,20 +12,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.amazonaws.regions.Regions;
-import com.amazonaws.services.sqs.AmazonSQS;
-import com.amazonaws.services.sqs.AmazonSQSClientBuilder;
-import com.amazonaws.services.sqs.model.SendMessageRequest;
-import com.amazonaws.services.sqs.model.SendMessageResult;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
-import copel.sesproductpackage.core.internal.SesAiAssistantWebAppNotifierRequestEntity;
 import copel.sesproductpackage.core.unit.IngestLimitLevel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
-import copel.sesproductpackage.core.util.DBConnection;
-import copel.sesproductpackage.core.util.ObjectMapperFactory;
-import copel.sesproductpackage.tools.testsupport.config.TestProperty;
 import copel.sesproductpackage.tools.testsupport.db.JdbcMocks;
 import copel.sesproductpackage.tools.testsupport.db.MockDbConnection;
 import copel.sesproductpackage.tools.testsupport.jdbc.MockResultSetBuilder;
@@ -41,26 +23,15 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
-import software.amazon.awssdk.core.exception.SdkClientException;
 
 /** {@link SES_AI_M_TENANT} の単体テスト。 */
-@TestProperty(
-    key = "infrastructure/messaging/notifier-queue/url",
-    value = "https://sqs.ap-northeast-1.amazonaws.com/123/notifier-queue")
 class SES_AI_M_TENANTTest {
 
   /** テナントID。 テナント情報マスタの主キーであり、テナント条件を付けない。 */
@@ -835,42 +806,6 @@ class SES_AI_M_TENANTTest {
     }
   }
 
-  /** 通知のタイトル。 仕様の文言と同じにする。 */
-  private static final String NOTIFY_TITLE = "取込上限のお知らせ";
-
-  /** 利用者の取得結果の列。 */
-  private static final String[] USER_COLUMNS = {
-    "user_id", "user_name", "role_cd", "plan_cd", "register_date", "register_user", "tenant_id"
-  };
-
-  /** SQS クライアントのビルダーの静的メソッドのモック。テスト後に解除する。 */
-  private MockedStatic<AmazonSQSClientBuilder> builderStatic;
-
-  /** SQS クライアントのモック。送信された要求を確かめる。 */
-  private AmazonSQS sqsClient;
-
-  /** SQS クライアントの作成をモックに差し替える。 生成時に実 AWS へ接続しないようにするため。 */
-  @BeforeEach
-  void SQSクライアントの作成をモックに差し替える() {
-    builderStatic = mockStatic(AmazonSQSClientBuilder.class);
-    AmazonSQSClientBuilder builder = mock(AmazonSQSClientBuilder.class);
-    lenient().when(builder.withRegion(any(Regions.class))).thenReturn(builder);
-    lenient().when(builder.withEndpointConfiguration(any())).thenReturn(builder);
-    lenient().when(builder.withCredentials(any())).thenReturn(builder);
-    sqsClient = mock(AmazonSQS.class);
-    when(builder.build()).thenReturn(sqsClient);
-    builderStatic.when(AmazonSQSClientBuilder::standard).thenReturn(builder);
-    lenient()
-        .when(sqsClient.sendMessage(any(SendMessageRequest.class)))
-        .thenReturn(new SendMessageResult());
-  }
-
-  /** SQS クライアントの作成のモックを解除する。 */
-  @AfterEach
-  void SQSクライアントの作成のモックを解除する() {
-    builderStatic.close();
-  }
-
   /**
    * 上限を指定したテナントを作る。
    *
@@ -881,53 +816,6 @@ class SES_AI_M_TENANTTest {
     SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
     tenant.setMonthlyIngestLimit(limit);
     return tenant;
-  }
-
-  /**
-   * 利用者の1行を作る。 ロールの番号は null を含めて指定する。
-   *
-   * @param userId ユーザーID
-   * @param roleCode ロールのコード値。null は未設定
-   * @param tenantId 利用者のテナントID
-   * @return 利用者の1行
-   */
-  private static Object[] 利用者の行(final String userId, final String roleCode, final String tenantId) {
-    return new Object[] {userId, "利用者", roleCode, "10", "2026-01-15 10:00:00", "U000", tenantId};
-  }
-
-  /**
-   * 利用者の取得結果を返す準備文を設定する。
-   *
-   * @param connection DB 接続のモック
-   * @param rows 利用者の行
-   * @return 準備文のモック
-   * @throws SQLException 設定中に例外が起きた場合
-   */
-  private static PreparedStatement 利用者を返すように設定する(
-      final Connection connection, final Object[]... rows) throws SQLException {
-    MockResultSetBuilder builder = MockResultSetBuilder.builder().columns(USER_COLUMNS);
-    for (Object[] row : rows) {
-      builder = builder.row(row);
-    }
-    return JdbcMocks.stubQuery(connection, builder.build());
-  }
-
-  /**
-   * 送信された通知を、送信の順に読み直す。
-   *
-   * @return 送信された通知
-   * @throws JsonProcessingException 本文の読み直しに失敗した場合
-   */
-  private List<SesAiAssistantWebAppNotifierRequestEntity> 送信された通知() throws JsonProcessingException {
-    ArgumentCaptor<SendMessageRequest> captor = ArgumentCaptor.forClass(SendMessageRequest.class);
-    verify(sqsClient, atLeast(0)).sendMessage(captor.capture());
-    List<SesAiAssistantWebAppNotifierRequestEntity> sent = new ArrayList<>();
-    for (SendMessageRequest request : captor.getAllValues()) {
-      sent.add(
-          ObjectMapperFactory.OBJECT_MAPPER.readValue(
-              request.getMessageBody(), SesAiAssistantWebAppNotifierRequestEntity.class));
-    }
-    return sent;
   }
 
   /**
@@ -1231,328 +1119,6 @@ class SES_AI_M_TENANTTest {
       @Test
       void 上限が0の場合_跨いでもNONEを返す() {
         assertThat(テナントを作る(0L).crossedLevel(999L, 1000L)).isEqualTo(IngestLimitLevel.NONE);
-      }
-    }
-  }
-
-  @Nested
-  class notifyIngestLimit {
-
-    @Nested
-    class 正常系 {
-
-      /**
-       * 区分が 80 パーセントの場合に、管理者へ 80 パーセントの通知を1件送信することを確かめる。 取込の残りが少ないことを早めに伝えるためである。
-       *
-       * @given テナントIDが "T001"、上限が 1000、利用者 "U001" が運用のロール 30
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then ユーザー "U001" に、タイトル、800件と1000件の本文、タグ ingest-limit-80、遷移先 "/" の通知を1件送信する
-       */
-      @MockDbConnection
-      @Test
-      void 区分が80パーセントの場合_ユーザーに通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-
-        List<SesAiAssistantWebAppNotifierRequestEntity> sent = 送信された通知();
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).getUserId()).isEqualTo("U001");
-        assertThat(sent.get(0).getTitle()).isEqualTo(NOTIFY_TITLE);
-        assertThat(sent.get(0).getBody()).isEqualTo("今月の取込数が上限の80%に達しました（800件/1000件）。");
-        assertThat(sent.get(0).getTag()).isEqualTo("ingest-limit-80");
-        assertThat(sent.get(0).getUrl()).isEqualTo("/");
-      }
-
-      /**
-       * 区分が 90 パーセントの場合に、90 パーセントの本文と件数を含む通知を1件送信することを確かめる。 停止の前の警告を利用者に伝えるためである。
-       *
-       * @given テナントIDが "T001"、上限が 1000、利用者 "U001" が運用のロール 30
-       * @when notifyIngestLimit を区分 WARN90 と件数 900 で実行する
-       * @then ユーザー "U001" に、900件と1000件の90パーセントの本文とタグ ingest-limit-90 の通知を1件送信する
-       */
-      @MockDbConnection
-      @Test
-      void 区分が90パーセントの場合_90パーセントの本文の通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.WARN90, 900L);
-
-        List<SesAiAssistantWebAppNotifierRequestEntity> sent = 送信された通知();
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).getBody()).isEqualTo("今月の取込数が上限の90%に達しました（900件/1000件）。");
-        assertThat(sent.get(0).getTag()).isEqualTo("ingest-limit-90");
-      }
-
-      /**
-       * 区分が停止の場合に、件数を含まない停止の本文の通知を1件送信することを確かめる。 取込が止まったことを利用者に伝えるためである。
-       *
-       * @given テナントIDが "T001"、上限が 1000、利用者 "U001" が運用のロール 30
-       * @when notifyIngestLimit を区分 STOPPED と件数 1000 で実行する
-       * @then ユーザー "U001" に、停止の本文とタグ ingest-limit-100 の通知を1件送信する
-       */
-      @MockDbConnection
-      @Test
-      void 区分が停止の場合_停止の本文の通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.STOPPED, 1000L);
-
-        List<SesAiAssistantWebAppNotifierRequestEntity> sent = 送信された通知();
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).getBody()).isEqualTo("今月の取込数が上限に達したため、取込を停止しました。");
-        assertThat(sent.get(0).getTag()).isEqualTo("ingest-limit-100");
-      }
-
-      /**
-       * 上限が 7 の場合に、80 パーセントの本文に 6件と 7件を埋めた通知を送ることを確かめる。 80 パーセントは 5.6
-       * 件にあたるため、上限が小さい場合も件数と上限を伝えるためである。
-       *
-       * @given テナントIDが "T001"、上限が 7、利用者 "U001" が運用のロール 30
-       * @when notifyIngestLimit を区分 WARN80 と件数 6 で実行する
-       * @then ユーザー "U001" に、6件と7件の80パーセントの本文とタグ ingest-limit-80 の通知を1件送信する
-       */
-      @MockDbConnection
-      @Test
-      void 上限が7の場合_6件と7件の80パーセントの本文の通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-
-        テナントを作る(7L).notifyIngestLimit(IngestLimitLevel.WARN80, 6L);
-
-        List<SesAiAssistantWebAppNotifierRequestEntity> sent = 送信された通知();
-        assertThat(sent).hasSize(1);
-        assertThat(sent.get(0).getBody()).isEqualTo("今月の取込数が上限の80%に達しました（6件/7件）。");
-        assertThat(sent.get(0).getTag()).isEqualTo("ingest-limit-80");
-      }
-
-      /**
-       * 運用とシステム管理者の2人がいる場合に、ユーザーごとに1件ずつ通知を送信することを確かめる。 テナントの管理者の全員が取込の上限を知れるようにするためである。
-       *
-       * @given テナントIDが "T001"、利用者 "U001" が運用のロール 30、"U002" がシステム管理者のロール 99
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then ユーザー "U001" と "U002" へ、それぞれ1件ずつ通知を送信する
-       */
-      @MockDbConnection
-      @Test
-      void 運用とシステム管理者の2人がいる場合_ユーザーごとに1件ずつ通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID), 利用者の行("U002", "99", TENANT_ID));
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-
-        assertThat(送信された通知())
-            .extracting(SesAiAssistantWebAppNotifierRequestEntity::getUserId)
-            .containsExactly("U001", "U002");
-      }
-
-      /**
-       * 同じ区分の通知を2回呼んだ場合に、同じ通知を2回送信することを確かめる。 通知済みのフラグを持たない割り切りであり、並行実行による二重通知は仕様として許容するためである。
-       *
-       * @given テナントIDが "T001"、上限が 1000、利用者 "U001" が運用のロール 30
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で2回実行する
-       * @then ユーザー "U001" へ同じタグの通知を2回送信する
-       */
-      @MockDbConnection
-      @Test
-      void 同じ区分の通知を2回呼ぶ場合_同じ通知を送信する(final Connection connection) throws Exception {
-        // 仕様: 並行して実行された2つの処理が同じ件数の前後を読むと、同じ閾値を跨いだと判定して二重に通知されうる。
-        // 2回目の呼び出しも宛先を読むため、読み取りの結果を設定し直す（1回目の結果は読み切られている）。
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-        SES_AI_M_TENANT tenant = テナントを作る(1000L);
-        tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID));
-        tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-
-        assertThat(送信された通知())
-            .extracting(SesAiAssistantWebAppNotifierRequestEntity::getTag)
-            .containsExactly("ingest-limit-80", "ingest-limit-80");
-      }
-    }
-
-    @Nested
-    class 異常系 {
-
-      /**
-       * 1人への送信が失敗した場合に、警告のログを残して残りのユーザーへ送信することを確かめる。 送信の失敗で他の管理者への通知を止めず、失敗した通知は再送しないためである。
-       *
-       * @given 利用者 "U001" と "U002" が運用のロール 30、"U001" への送信が SdkClientException を投げ、"U002" への送信は成功する
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then 例外を投げず、警告のログを残し、"U001" と "U002" へ1回ずつ送信する
-       */
-      @MockDbConnection
-      @Test
-      void 利用者一人への送信が失敗する場合_警告を残し残りのユーザーに通知を送信する(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection, 利用者の行("U001", "30", TENANT_ID), 利用者の行("U002", "30", TENANT_ID));
-        when(sqsClient.sendMessage(any(SendMessageRequest.class)))
-            .thenThrow(SdkClientException.create("接続失敗"))
-            .thenReturn(new SendMessageResult());
-        ListAppender<ILoggingEvent> appender = ログを集める();
-        SES_AI_M_TENANT tenant = テナントを作る(1000L);
-
-        try {
-          assertThatCode(() -> tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L))
-              .doesNotThrowAnyException();
-        } finally {
-          ログの収集を止める(appender);
-        }
-
-        verify(sqsClient, times(2)).sendMessage(any(SendMessageRequest.class));
-        assertThat(appender.list)
-            .anyMatch(
-                event ->
-                    event.getLevel() == Level.WARN && event.getFormattedMessage().contains("U001"));
-      }
-
-      /**
-       * 宛先の取得が SQLException で失敗した場合に、警告のログを残して送信を呼ばないことを確かめる。 通知の失敗で、取込を止めないためである。
-       *
-       * @given 接続の取得が SQLException を投げる、上限が 1000
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then 例外を投げず、警告のログを残し、送信を呼ばない
-       */
-      @MockDbConnection
-      @Test
-      void 宛先の取得がSQLExceptionの場合_警告を残し送信を呼ばない() throws Exception {
-        DBConnection.setConnectionFactoryForTest(
-            () -> {
-              throw new SQLException("接続失敗");
-            });
-        ListAppender<ILoggingEvent> appender = ログを集める();
-        SES_AI_M_TENANT tenant = テナントを作る(1000L);
-
-        try {
-          assertThatCode(() -> tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L))
-              .doesNotThrowAnyException();
-        } finally {
-          ログの収集を止める(appender);
-        }
-
-        verify(sqsClient, never()).sendMessage(any(SendMessageRequest.class));
-        assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.WARN);
-      }
-
-      /**
-       * 接続の取得で実行時例外が起きた場合に、警告のログを残して送信を呼ばないことを確かめる。
-       * 接続情報の初期化の失敗は実行時例外として起こりうるため、取込を止めないように捕まえるためである。
-       *
-       * @given 接続の取得が IllegalStateException を投げる、上限が 1000
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then 例外を投げず、警告のログを残し、送信を呼ばない
-       */
-      @MockDbConnection
-      @Test
-      void 接続の取得で実行時例外が起きた場合_警告を残し送信を呼ばない() throws Exception {
-        DBConnection.setConnectionFactoryForTest(
-            () -> {
-              throw new IllegalStateException("接続情報の初期化に失敗");
-            });
-        ListAppender<ILoggingEvent> appender = ログを集める();
-        SES_AI_M_TENANT tenant = テナントを作る(1000L);
-
-        try {
-          assertThatCode(() -> tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L))
-              .doesNotThrowAnyException();
-        } finally {
-          ログの収集を止める(appender);
-        }
-
-        verify(sqsClient, never()).sendMessage(any(SendMessageRequest.class));
-        assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.WARN);
-      }
-    }
-
-    @Nested
-    class 境界値 {
-
-      /**
-       * 宛先のユーザーが0人の場合に、送信せず例外を投げないことを確かめる。 テナントに管理者がいない状態でも、取込を止めないためである。
-       *
-       * @given テナントIDが "T001"、上限が 1000、利用者が 0 人
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then 例外を投げず、通知を送信しない
-       */
-      @MockDbConnection
-      @Test
-      void 宛先のユーザーが0人の場合_何もしない(final Connection connection) throws Exception {
-        利用者を返すように設定する(connection);
-        SES_AI_M_TENANT tenant = テナントを作る(1000L);
-
-        assertThatCode(() -> tenant.notifyIngestLimit(IngestLimitLevel.WARN80, 800L))
-            .doesNotThrowAnyException();
-
-        verify(sqsClient, never()).sendMessage(any(SendMessageRequest.class));
-      }
-    }
-
-    @Nested
-    class 認可 {
-
-      /**
-       * 運用またはシステム管理者のロールを持たないユーザーには、通知を送らないことを確かめる。 テナント設定を管理できない利用者に上限の通知を送らないためである。
-       *
-       * @given 利用者 "U001" が運用のロール 30、"U002" がシステム利用不可のロール 00、"U003" がロール未設定
-       * @when notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then ユーザー "U001" だけに通知を1件送信する
-       */
-      @MockDbConnection
-      @Test
-      void 権限を持たないロールや未設定のユーザーがいる場合_運用のユーザーだけに通知を送信する(final Connection connection)
-          throws Exception {
-        利用者を返すように設定する(
-            connection,
-            利用者の行("U001", "30", TENANT_ID),
-            利用者の行("U002", "00", TENANT_ID),
-            利用者の行("U003", null, TENANT_ID));
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-
-        assertThat(送信された通知())
-            .extracting(SesAiAssistantWebAppNotifierRequestEntity::getUserId)
-            .containsExactly("U001");
-      }
-    }
-
-    @Nested
-    class テナント隔離 {
-
-      /**
-       * テナントAの閾値を跨いだ場合に、テナントAのユーザーだけに通知を送ることを確かめる。 他テナントのユーザーに上限の通知を届けないためである。
-       *
-       * @given テナントAの利用者 "U001" が運用のロール 30、テナントBの利用者 "U002" が運用のロール 30
-       * @when テナントAの notifyIngestLimit を区分 WARN80 と件数 800 で実行する
-       * @then テナントAのユーザー "U001" に通知を1件送信し、テナントBのユーザー "U002" への送信を呼ばない
-       */
-      @MockDbConnection
-      @Test
-      void テナントAの閾値を跨いだ場合_テナントAのユーザーだけに通知を送信する(final Connection connection) throws Exception {
-        PreparedStatement statement = mock(PreparedStatement.class);
-        when(connection.prepareStatement(anyString())).thenReturn(statement);
-        AtomicReference<String> boundTenantId = new AtomicReference<>();
-        doAnswer(
-                invocation -> {
-                  boundTenantId.set(invocation.getArgument(1));
-                  return null;
-                })
-            .when(statement)
-            .setString(eq(1), anyString());
-        when(statement.executeQuery())
-            .thenAnswer(
-                invocation ->
-                    TENANT_ID.equals(boundTenantId.get())
-                        ? MockResultSetBuilder.builder()
-                            .columns(USER_COLUMNS)
-                            .row(利用者の行("U001", "30", TENANT_ID))
-                            .build()
-                        : MockResultSetBuilder.builder()
-                            .columns(USER_COLUMNS)
-                            .row(利用者の行("U002", "30", "T002"))
-                            .build());
-
-        テナントを作る(1000L).notifyIngestLimit(IngestLimitLevel.WARN80, 800L);
-
-        verify(statement).setString(1, TENANT_ID);
-        assertThat(送信された通知())
-            .extracting(SesAiAssistantWebAppNotifierRequestEntity::getUserId)
-            .containsExactly("U001");
       }
     }
   }
