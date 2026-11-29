@@ -4,13 +4,16 @@ import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
 import copel.sesproductpackage.core.database.base.Column;
 import copel.sesproductpackage.core.database.base.EntityBase;
+import copel.sesproductpackage.core.unit.IngestLimitLevel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.core.unit.TenantStatus;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 【Entityクラス】 テナント情報マスタ(SES_AI_M_TENANT)テーブル.
@@ -18,12 +21,23 @@ import lombok.ToString;
  * <p>マッチング強度（必須・尚可）は {@link EvaluateType} の列挙名の文字列で保存する。NotMet と NULL は制限なしとして扱う（{@link
  * #toFilteringRules()}）。
  *
+ * <p>月次取込上限（{@link #getMonthlyIngestLimit()}）に対する取込状況の判定もこのクラスで行う。上限は自分の列の値であり、判定は自分のメソッドで行う。
+ *
  * @author Copel Co., Ltd.
  */
+@Slf4j
 @Data
 @EqualsAndHashCode(callSuper = true)
 @ToString(callSuper = true)
 public class SES_AI_M_TENANT extends EntityBase {
+
+  /**
+   * 閾値の判定順（高い順）。複数の閾値を一度に跨いだ場合に、最大の閾値だけを返すため、高い閾値から調べる。
+   *
+   * <p>例えば上限 1000 で 750 から 1000 に増えた場合、90% と 80% も跨いでいるが、停止（100%）の1件だけを返す。
+   */
+  private static final List<IngestLimitLevel> ALERT_LEVELS_HIGH_FIRST =
+      List.of(IngestLimitLevel.STOPPED, IngestLimitLevel.WARN90, IngestLimitLevel.WARN80);
 
   public SES_AI_M_TENANT(String tenantId) {
     super(tenantId);
@@ -32,17 +46,19 @@ public class SES_AI_M_TENANT extends EntityBase {
   /** INSERT文. */
   private static final String INSERT_SQL =
       "INSERT INTO SES_AI_M_TENANT (tenant_id, tenant_name, tenant_status_cd, match_must_level, "
-          + "match_want_level, register_date, register_user) VALUES (?, ?, ?, ?, ?, ?, ?)";
+          + "match_want_level, register_date, register_user, monthly_ingest_limit) "
+          + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
   /** SELECT文. */
   private static final String SELECT_SQL =
       "SELECT tenant_id, tenant_name, tenant_status_cd, match_must_level, match_want_level, "
-          + "register_date, register_user FROM SES_AI_M_TENANT WHERE tenant_id = ?";
+          + "register_date, register_user, monthly_ingest_limit FROM SES_AI_M_TENANT "
+          + "WHERE tenant_id = ?";
 
   /** UPDATE文. */
   private static final String UPDATE_SQL =
       "UPDATE SES_AI_M_TENANT SET tenant_name = ?, tenant_status_cd = ?, match_must_level = ?, "
-          + "match_want_level = ? WHERE tenant_id = ?";
+          + "match_want_level = ?, monthly_ingest_limit = ? WHERE tenant_id = ?";
 
   /** DELETE文. */
   private static final String DELETE_SQL = "DELETE FROM SES_AI_M_TENANT WHERE tenant_id = ?";
@@ -64,6 +80,13 @@ public class SES_AI_M_TENANT extends EntityBase {
   private EvaluateType matchWantLevel = EvaluateType.NotMet;
 
   /**
+   * 月次取込上限数 / monthly_ingest_limit. NULL は無制限。1 以上の整数で上限とする。0 以下が入っていても無制限として扱う（{@link
+   * #isIngestUnlimited()}）。
+   */
+  @Column(physicalName = "monthly_ingest_limit", logicalName = "月次取込上限数")
+  private Long monthlyIngestLimit;
+
+  /**
    * テナント情報を1件登録する。テナントIDが主キーのため、テナント条件は付けない。
    *
    * @param connection DBコネクション
@@ -83,6 +106,7 @@ public class SES_AI_M_TENANT extends EntityBase {
           stmt.setString(5, this.matchWantLevel == null ? null : this.matchWantLevel.name());
           stmt.setTimestamp(6, this.registerDate == null ? null : this.registerDate.toTimestamp());
           stmt.setString(7, this.registerUser);
+          stmt.setObject(8, this.monthlyIngestLimit);
         },
         "SES_AI_M_TENANT.insert");
   }
@@ -113,6 +137,10 @@ public class SES_AI_M_TENANT extends EntityBase {
           this.matchWantLevel = wantLevel == null ? null : EvaluateType.valueOf(wantLevel);
           this.registerDate = new OriginalDateTime(rs.getString("register_date"));
           this.registerUser = rs.getString("register_user");
+          this.monthlyIngestLimit =
+              rs.getObject("monthly_ingest_limit") != null
+                  ? rs.getLong("monthly_ingest_limit")
+                  : null;
         },
         "SES_AI_M_TENANT.selectByPk");
   }
@@ -120,7 +148,7 @@ public class SES_AI_M_TENANT extends EntityBase {
   /**
    * テナントIDが一致するテナント情報のテナント名、ステータス区分、マッチング強度を更新する。
    *
-   * <p>マッチング強度も更新するため、呼び出し側は selectByPk で読み込んだ後に変更すること。未設定のまま呼ぶと初期値で上書きされる。
+   * <p>マッチング強度と月次取込上限も更新するため、呼び出し側は selectByPk で読み込んだ後に変更すること。未設定のまま呼ぶと初期値（上限は NULL）で上書きされる。
    *
    * @param connection DBコネクション
    * @return 更新件数が1件以上の場合 true
@@ -139,7 +167,8 @@ public class SES_AI_M_TENANT extends EntityBase {
           stmt.setString(2, this.tenantStatusCd);
           stmt.setString(3, this.matchMustLevel == null ? null : this.matchMustLevel.name());
           stmt.setString(4, this.matchWantLevel == null ? null : this.matchWantLevel.name());
-          stmt.setString(5, this.tenantId);
+          stmt.setObject(5, this.monthlyIngestLimit);
+          stmt.setString(6, this.tenantId);
         },
         "SES_AI_M_TENANT.updateByPk");
   }
@@ -191,5 +220,67 @@ public class SES_AI_M_TENANT extends EntityBase {
    */
   public boolean isSuspended() {
     return TenantStatus.getEnum(this.tenantStatusCd).isSuspended();
+  }
+
+  /**
+   * 月次取込上限が無制限かを判定します.
+   *
+   * <p>上限が NULL、または 0 以下の場合は無制限とし、停止も通知もしない。DB に 0 以下の値が入っているのは想定外のため、無制限として扱うとともに WARN ログを出す。
+   * 上限を誤って 0 にしたテナントを止めないためである。ログは呼ぶたびに出す。
+   *
+   * @return 上限が NULL または 0 以下の場合 true
+   */
+  public boolean isIngestUnlimited() {
+    if (this.monthlyIngestLimit != null && this.monthlyIngestLimit <= 0) {
+      log.warn(
+          "月次取込上限が 0 以下のため無制限として扱います: tenantId={}, monthlyIngestLimit={}",
+          this.tenantId,
+          this.monthlyIngestLimit);
+    }
+    return this.monthlyIngestLimit == null || this.monthlyIngestLimit <= 0;
+  }
+
+  /**
+   * 件数から取込状況の区分を判定します.
+   *
+   * <p>無制限の場合は常に {@link IngestLimitLevel#NONE} を返す。上限に達していれば停止、閾値に達していれば 90% または 80%
+   * を返す。閾値は高い順に調べる。
+   *
+   * @param count 件数（EMAIL・LINE・WEB の合計）
+   * @return 取込状況の区分
+   */
+  public IngestLimitLevel judge(final long count) {
+    if (isIngestUnlimited()) {
+      return IngestLimitLevel.NONE;
+    }
+    for (IngestLimitLevel level : ALERT_LEVELS_HIGH_FIRST) {
+      if (level.isReachedBy(count, this.monthlyIngestLimit)) {
+        return level;
+      }
+    }
+    return IngestLimitLevel.NONE;
+  }
+
+  /**
+   * 加算の前後で跨いだ閾値のうち最大のものを返します.
+   *
+   * <p>前の件数で閾値に達しておらず、後の件数で達した閾値を、高い閾値から順に調べる。複数の閾値を跨いでいても、最大の閾値だけを返す。 無制限の場合と、どの閾値も跨がない場合は {@link
+   * IngestLimitLevel#NONE} を返す。
+   *
+   * @param before 加算の前の件数
+   * @param after 加算の後の件数
+   * @return 跨いだ閾値の区分。跨いでいなければ NONE
+   */
+  public IngestLimitLevel crossedLevel(final long before, final long after) {
+    if (isIngestUnlimited()) {
+      return IngestLimitLevel.NONE;
+    }
+    for (IngestLimitLevel level : ALERT_LEVELS_HIGH_FIRST) {
+      if (!level.isReachedBy(before, this.monthlyIngestLimit)
+          && level.isReachedBy(after, this.monthlyIngestLimit)) {
+        return level;
+      }
+    }
+    return IngestLimitLevel.NONE;
   }
 }

@@ -23,23 +23,61 @@ public class SES_AI_M_INGEST_ROUTE extends EntityBase {
     super(tenantId);
   }
 
-  /** チャネル種別の列挙型. */
+  /**
+   * チャネル種別の列挙型.
+   *
+   * <p>LINE と EMAIL は取込ルートに登録できる。WEB は月次の取込数の集計専用であり、取込ルートには登録できない（{@link #isRoutable()}）。
+   * 月次の集計（SES_AI_TENANT_MONTHLY_INGEST_COUNT）の区分にも同じ列挙を使うため、WEB を含めている。
+   */
   public enum ChannelType {
-    LINE("LINE"),
-    EMAIL("EMAIL");
+    /** LINE からの取込。取込ルートに登録できる。 */
+    LINE("LINE", true),
+    /** メールからの取込。取込ルートに登録できる。 */
+    EMAIL("EMAIL", true),
+    /** Web 画面からの取込。月次の集計専用のため、取込ルートには登録できない。 */
+    WEB("WEB", false);
 
+    /** DB と DynamoDB に保存する文字列。 */
     private final String value;
 
-    ChannelType(String value) {
+    /** 取込ルートに登録できるかどうか。 */
+    private final boolean routable;
+
+    /**
+     * コンストラクタ.
+     *
+     * @param value DB と DynamoDB に保存する文字列
+     * @param routable 取込ルートに登録できる場合 true
+     */
+    ChannelType(final String value, final boolean routable) {
       this.value = value;
+      this.routable = routable;
     }
 
+    /**
+     * DB と DynamoDB に保存する文字列を返します.
+     *
+     * @return 保存する文字列
+     */
     public String getValue() {
       return value;
     }
 
     /**
+     * 取込ルートに登録できるチャネル種別かを判定します.
+     *
+     * <p>WEB は月次の取込数の集計専用であり、取込ルートに登録させない。登録の入口（Web API）では、この判定が false の値を 400 で拒否する。
+     *
+     * @return 取込ルートに登録できる場合 true（LINE・EMAIL）。WEB は false
+     */
+    public boolean isRoutable() {
+      return routable;
+    }
+
+    /**
      * 文字列の値に対応するチャネル種別を返します。
+     *
+     * <p>DB からの読み取りでは WEB も対応する種別として返す。取込ルートに登録できるかは {@link #isRoutable()} で判定する。
      *
      * @param value チャネル種別の値
      * @return 対応するチャネル種別
@@ -159,5 +197,17 @@ public class SES_AI_M_INGEST_ROUTE extends EntityBase {
           stmt.setString(3, this.tenantId);
         },
         "SES_AI_M_INGEST_ROUTE.deleteByPk");
+  }
+
+  /**
+   * 取込ルートの区分が取込ルートに登録できる種別かを判定します.
+   *
+   * <p>WEB は月次の取込数の集計専用のため、登録できない。区分が未設定の場合も登録できる種別とは判定しない。判定は {@link ChannelType#isRoutable()}
+   * に委譲する。
+   *
+   * @return 取込ルートに登録できる区分の場合 true。区分が未設定または WEB の場合は false
+   */
+  public boolean isRoutable() {
+    return this.channelType != null && this.channelType.isRoutable();
   }
 }

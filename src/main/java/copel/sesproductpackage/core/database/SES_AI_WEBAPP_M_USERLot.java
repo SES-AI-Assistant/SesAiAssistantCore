@@ -2,6 +2,7 @@ package copel.sesproductpackage.core.database;
 
 import copel.sesproductpackage.core.database.base.EntityLotBase;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
+import copel.sesproductpackage.core.unit.Permission;
 import copel.sesproductpackage.core.unit.Plan;
 import copel.sesproductpackage.core.unit.Role;
 import java.sql.Connection;
@@ -41,6 +42,26 @@ public class SES_AI_WEBAPP_M_USERLot extends EntityLotBase<SES_AI_WEBAPP_M_USER>
             this::mapResultSet,
             (stmt, paramIndex) -> paramIndex);
     this.entityLot.addAll(results);
+  }
+
+  /**
+   * テナントのユーザーのうち、指定の権限を持つユーザーだけを読み込みます.
+   *
+   * <p>ロールの番号は直接書かず、{@link Role#getPermissions()} で権限を判定する。ロールが未設定（NULL
+   * や未知のコード）のユーザーは権限を持たないため除外する。 読み込みは {@link #selectAll(Connection, String)}
+   * を使い、テナントIDの条件で絞り込んだ結果から権限で除外する。
+   *
+   * @param connection DBコネクション
+   * @param tenantId テナントID。他テナントのユーザーを含めないために条件に使う
+   * @param permission 必要な権限
+   * @throws SQLException DB 操作（SQL の実行・結果の読み取り）に失敗した場合
+   */
+  public void selectByPermission(
+      final Connection connection, final String tenantId, final Permission permission)
+      throws SQLException {
+    selectAll(connection, tenantId);
+    removeIf(
+        user -> user.getRole() == null || !user.getRole().getPermissions().contains(permission));
   }
 
   /**

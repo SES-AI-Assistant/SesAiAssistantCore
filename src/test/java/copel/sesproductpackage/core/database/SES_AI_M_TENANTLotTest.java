@@ -20,7 +20,7 @@ class SES_AI_M_TENANTLotTest {
   /** テナントID。 */
   private static final String TENANT_ID = "T001";
 
-  /** テナントの取得結果の列。 マッチング強度の列を含む。 */
+  /** テナントの取得結果の列。 マッチング強度と月次取込上限の列を含む。 */
   private static final String[] COLUMNS = {
     "tenant_id",
     "tenant_name",
@@ -28,7 +28,8 @@ class SES_AI_M_TENANTLotTest {
     "match_must_level",
     "match_want_level",
     "register_date",
-    "register_user"
+    "register_user",
+    "monthly_ingest_limit"
   };
 
   @Nested
@@ -38,11 +39,11 @@ class SES_AI_M_TENANTLotTest {
     class 正常系 {
 
       /**
-       * テナントのテナントを全件読み込み、マッチング強度を列挙値に変換することを確かめる。 画面の一覧は自テナントの設定を表示するため、強度を読み違えないことを守る。
+       * テナントを全件読み込み、マッチング強度を列挙値に変換し、月次取込上限を読み込むことを確かめる。 画面の一覧は自テナントの設定を表示するため、強度と上限を読み違えないことを守る。
        *
-       * @given SELECT の結果が 2 行で、1行目は必須 PartiallyMet と尚可 NotMet、2行目は必須と尚可が NULL
+       * @given SELECT の結果が 2 行で、1行目は必須 PartiallyMet と尚可 NotMet と上限 1000、2行目は必須と尚可と上限が NULL
        * @when selectAll を接続とテナントID "T001" で実行する
-       * @then 2件の一覧を返し、1件目の必須を PartiallyMet、2件目の必須を null で読み込む
+       * @then 2件の一覧を返し、1件目の必須を PartiallyMet と上限を 1000、2件目の必須と上限を null で読み込む
        */
       @MockDbConnection
       @Test
@@ -58,8 +59,9 @@ class SES_AI_M_TENANTLotTest {
                     "PartiallyMet",
                     "NotMet",
                     "2026-01-15 10:00:00",
-                    "U001")
-                .row("T002", "テナントB", "02", null, null, "2026-01-16 10:00:00", "U002")
+                    "U001",
+                    1000L)
+                .row("T002", "テナントB", "02", null, null, "2026-01-16 10:00:00", "U002", null)
                 .build());
         SES_AI_M_TENANTLot lot = new SES_AI_M_TENANTLot();
 
@@ -68,8 +70,10 @@ class SES_AI_M_TENANTLotTest {
         assertThat(lot.size()).isEqualTo(2);
         assertThat(lot.get(0).getTenantId()).isEqualTo(TENANT_ID);
         assertThat(lot.get(0).getMatchMustLevel()).isEqualTo(EvaluateType.PartiallyMet);
+        assertThat(lot.get(0).getMonthlyIngestLimit()).isEqualTo(1000L);
         assertThat(lot.get(1).getTenantName()).isEqualTo("テナントB");
         assertThat(lot.get(1).getMatchMustLevel()).isNull();
+        assertThat(lot.get(1).getMonthlyIngestLimit()).isNull();
       }
 
       /**
@@ -166,7 +170,15 @@ class SES_AI_M_TENANTLotTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row("T002", "テナントA", "01", "FullyMet", "NotMet", "2026-01-15 10:00:00", "U001")
+                .row(
+                    "T002",
+                    "テナントA",
+                    "01",
+                    "FullyMet",
+                    "NotMet",
+                    "2026-01-15 10:00:00",
+                    "U001",
+                    500L)
                 .build());
         SES_AI_M_TENANTLot lot = new SES_AI_M_TENANTLot();
 
@@ -174,6 +186,7 @@ class SES_AI_M_TENANTLotTest {
 
         assertThat(lot.size()).isEqualTo(1);
         assertThat(lot.get(0).getTenantId()).isEqualTo("T002");
+        assertThat(lot.get(0).getMonthlyIngestLimit()).isEqualTo(500L);
       }
     }
 

@@ -3,9 +3,14 @@ package copel.sesproductpackage.core.database;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import copel.sesproductpackage.core.unit.Permission;
 import copel.sesproductpackage.core.unit.Plan;
 import copel.sesproductpackage.core.unit.Role;
 import copel.sesproductpackage.tools.testsupport.db.JdbcMocks;
@@ -15,6 +20,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -133,6 +139,188 @@ class SES_AI_WEBAPP_M_USERLotTest {
         new SES_AI_WEBAPP_M_USERLot().selectAll(connection, TENANT_ID);
 
         verify(statement).setString(1, TENANT_ID);
+      }
+    }
+  }
+
+  @Nested
+  class selectByPermission {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 指定の権限を持つロールのユーザーだけを残し、権限の無いユーザーとロール未設定のユーザーを除くことを確かめる。 通知の宛先を、テナント設定を管理できるユーザーに限るためである。
+       *
+       * @given SELECT の結果が "U001" ロール 30、"U002" ロール 99、"U003" ロール 00、"U004" ロール 10、"U005" ロール未設定
+       * @when selectByPermission を接続とテナントID "T001" と権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then "U001" と "U002" の2件の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void 権限を持つロールのユーザーがいる場合_権限を持つ2件の一覧を返す(final Connection connection) throws SQLException {
+        JdbcMocks.stubQuery(
+            connection,
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row("U001", "山田太郎", "30", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U002", "佐藤花子", "99", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U003", "鈴木一郎", "00", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U004", "田中次郎", "10", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U005", "高橋三郎", null, "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .build());
+        SES_AI_WEBAPP_M_USERLot lot = new SES_AI_WEBAPP_M_USERLot();
+
+        lot.selectByPermission(connection, TENANT_ID, Permission.MANAGE_TENANT_SETTINGS);
+
+        assertThat(lot).extracting(SES_AI_WEBAPP_M_USER::getUserId).containsExactly("U001", "U002");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * テナントIDが null の場合に検索を拒否することを確かめる。 テナントの無い検索は全テナントのユーザーを宛先にしてしまう。
+       *
+       * @given テナントIDが null
+       * @when selectByPermission を接続と null のテナントIDと権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then IllegalArgumentExceptionを投げる
+       */
+      @MockDbConnection
+      @Test
+      void テナントIDがnullの場合_IllegalArgumentExceptionを投げる(final Connection connection) {
+        assertThatThrownBy(
+                () ->
+                    new SES_AI_WEBAPP_M_USERLot()
+                        .selectByPermission(connection, null, Permission.MANAGE_TENANT_SETTINGS))
+            .isInstanceOf(IllegalArgumentException.class);
+      }
+
+      /**
+       * 検索の実行で DB エラーが起きた場合に、例外を呼び出し側へ伝えることを確かめる。 呼び出し側は、この例外を捕まえて警告を残し、取込を止めない判断をするためである。
+       *
+       * @given 接続の準備文の作成が SQLException を投げる
+       * @when selectByPermission を接続とテナントID "T001" と権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then SQLException を投げる
+       */
+      @MockDbConnection
+      @Test
+      void DBエラーの場合_SQLExceptionを投げる(final Connection connection) throws SQLException {
+        when(connection.prepareStatement(anyString())).thenThrow(new SQLException("接続失敗"));
+
+        assertThatThrownBy(
+                () ->
+                    new SES_AI_WEBAPP_M_USERLot()
+                        .selectByPermission(
+                            connection, TENANT_ID, Permission.MANAGE_TENANT_SETTINGS))
+            .isInstanceOf(SQLException.class);
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 権限を持つユーザーが1人もいない場合に、空の一覧を返すことを確かめる。 宛先が0人のときに、通知の送信を呼ばないようにするためである。
+       *
+       * @given SELECT の結果が "U003" ロール 00、"U004" ロール 10、"U005" ロール未設定
+       * @when selectByPermission を接続とテナントID "T001" と権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then 空の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void 権限を持つユーザーがいない場合_空の一覧を返す(final Connection connection) throws SQLException {
+        JdbcMocks.stubQuery(
+            connection,
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row("U003", "鈴木一郎", "00", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U004", "田中次郎", "10", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .row("U005", "高橋三郎", null, "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                .build());
+        SES_AI_WEBAPP_M_USERLot lot = new SES_AI_WEBAPP_M_USERLot();
+
+        lot.selectByPermission(connection, TENANT_ID, Permission.MANAGE_TENANT_SETTINGS);
+
+        assertThat(lot.isEmpty()).isTrue();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * 検索の条件にテナントIDを渡して、他テナントのユーザーを宛先にしないことを確かめる。 他テナントの管理者に上限の通知を送らないためである。
+       *
+       * @given SELECT の結果が "U001" ロール 30 の1行
+       * @when selectByPermission を接続とテナントID "T001" と権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then tenant_id の位置に "T001" を設定し、"U001" の1件の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void テナントIDがT001の場合_T001で絞り込んだ権限を持つユーザーを返す(final Connection connection) throws SQLException {
+        PreparedStatement statement =
+            JdbcMocks.stubQuery(
+                connection,
+                MockResultSetBuilder.builder()
+                    .columns(COLUMNS)
+                    .row("U001", "山田太郎", "30", "10", "2026-01-15 10:00:00", "U000", TENANT_ID)
+                    .build());
+        SES_AI_WEBAPP_M_USERLot lot = new SES_AI_WEBAPP_M_USERLot();
+
+        lot.selectByPermission(connection, TENANT_ID, Permission.MANAGE_TENANT_SETTINGS);
+
+        verify(statement).setString(1, TENANT_ID);
+        assertThat(lot).extracting(SES_AI_WEBAPP_M_USER::getUserId).containsExactly("U001");
+      }
+
+      /**
+       * テナントBのIDで検索すると、テナントBの権限を持つユーザーだけを返し、テナントAのユーザーを含めないことを確かめる。
+       * テナントAの管理者に、テナントBの上限の通知を届けないためである。
+       *
+       * @given 検索の条件のテナントIDごとに行を変えるモック、テナントAの利用者 "U001" が権限のロール 30、テナントBの利用者 "U002" が権限のロール 30
+       * @when selectByPermission を接続とテナントID "T002" と権限 MANAGE_TENANT_SETTINGS で実行する
+       * @then tenant_id の位置に "T002" を設定し、"U002" の1件の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void テナントBのIDで検索した場合_テナントBのユーザーだけを返す(final Connection connection) throws Exception {
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        AtomicReference<String> boundTenantId = new AtomicReference<>();
+        doAnswer(
+                invocation -> {
+                  boundTenantId.set(invocation.getArgument(1));
+                  return null;
+                })
+            .when(statement)
+            .setString(eq(1), anyString());
+        when(statement.executeQuery())
+            .thenAnswer(
+                invocation ->
+                    "T002".equals(boundTenantId.get())
+                        ? MockResultSetBuilder.builder()
+                            .columns(COLUMNS)
+                            .row("U002", "鈴木一郎", "30", "10", "2026-01-15 10:00:00", "U000", "T002")
+                            .build()
+                        : MockResultSetBuilder.builder()
+                            .columns(COLUMNS)
+                            .row(
+                                "U001",
+                                "山田太郎",
+                                "30",
+                                "10",
+                                "2026-01-15 10:00:00",
+                                "U000",
+                                TENANT_ID)
+                            .build());
+        SES_AI_WEBAPP_M_USERLot lot = new SES_AI_WEBAPP_M_USERLot();
+
+        lot.selectByPermission(connection, "T002", Permission.MANAGE_TENANT_SETTINGS);
+
+        verify(statement).setString(1, "T002");
+        assertThat(lot).extracting(SES_AI_WEBAPP_M_USER::getUserId).containsExactly("U002");
       }
     }
   }

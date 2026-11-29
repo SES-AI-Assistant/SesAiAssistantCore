@@ -8,8 +8,13 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import copel.sesproductpackage.core.api.gpt.schema.entity.FilteringRules;
 import copel.sesproductpackage.core.api.gpt.schema.entity.MatchEvaluateResponseSchema.EvaluateType;
+import copel.sesproductpackage.core.unit.IngestLimitLevel;
 import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.tools.testsupport.db.JdbcMocks;
 import copel.sesproductpackage.tools.testsupport.db.MockDbConnection;
@@ -24,6 +29,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 /** {@link SES_AI_M_TENANT} の単体テスト。 */
 class SES_AI_M_TENANTTest {
@@ -42,7 +48,8 @@ class SES_AI_M_TENANTTest {
     "match_must_level",
     "match_want_level",
     "register_date",
-    "register_user"
+    "register_user",
+    "monthly_ingest_limit"
   };
 
   /**
@@ -113,7 +120,7 @@ class SES_AI_M_TENANTTest {
        * @given テナントIDが "T001"、テナント名が "テナントA"、ステータス区分が "01"、登録日時が "2026-01-15 10:00:00"、登録ユーザーが
        *     "U001"
        * @when insert を接続で実行する
-       * @then 7個の列を含むINSERT文を準備し、テナント情報を設定して1件を返す
+       * @then 8個の列を含むINSERT文を準備し、テナント情報を設定して1件を返し、月次取込上限に nullを設定する
        */
       @MockDbConnection
       @Test
@@ -130,13 +137,33 @@ class SES_AI_M_TENANTTest {
         verify(connection)
             .prepareStatement(
                 "INSERT INTO SES_AI_M_TENANT (tenant_id, tenant_name, tenant_status_cd,"
-                    + " match_must_level, match_want_level, register_date, register_user)"
-                    + " VALUES (?, ?, ?, ?, ?, ?, ?)");
+                    + " match_must_level, match_want_level, register_date, register_user,"
+                    + " monthly_ingest_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         verify(statement).setString(1, TENANT_ID);
         verify(statement).setString(2, "テナントA");
         verify(statement).setString(3, "01");
         verify(statement).setTimestamp(6, Timestamp.valueOf(REGISTER_DATE_TEXT));
         verify(statement).setString(7, "U001");
+        verify(statement).setObject(8, null);
+      }
+
+      /**
+       * 月次取込上限を指定して登録すると、上限の値を登録することを確かめる。 テナントごとの取込上限は登録時に保存する必要があるためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 1000、更新件数が 1 件
+       * @when insert を接続で実行する
+       * @then 月次取込上限の位置に 1000 を設定し、1件を返す
+       */
+      @MockDbConnection
+      @Test
+      void 月次取込上限が指定されている場合_上限の値を設定して1件を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement = stubUpdate(connection, 1);
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+        tenant.setMonthlyIngestLimit(1000L);
+
+        assertThat(tenant.insert(connection)).isEqualTo(1);
+
+        verify(statement).setObject(8, 1000L);
       }
 
       /**
@@ -233,9 +260,10 @@ class SES_AI_M_TENANTTest {
       /**
        * テナントIDが一致する行の項目とマッチング強度を読み込むことを確かめる。 画面で編集する前に、保存済みのテナント情報とマッチング強度を読み込む必要がある。
        *
-       * @given テナントIDが "T001"、SELECT の結果が 1 行、テナント名 "テナントA"、ステータス区分 "01"、必須 PartiallyMet、尚可 NotMet
+       * @given テナントIDが "T001"、SELECT の結果が 1 行、テナント名 "テナントA"、ステータス区分 "01"、必須 PartiallyMet、尚可
+       *     NotMet、月次取込上限 1000
        * @when selectByPk を接続で実行する
-       * @then trueを返し、テナント名、ステータス区分、必須と尚可のマッチング強度を読み込む
+       * @then trueを返し、テナント名、ステータス区分、必須と尚可のマッチング強度、月次取込上限 1000 を読み込む
        */
       @MockDbConnection
       @Test
@@ -244,7 +272,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    1000L)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
 
@@ -254,6 +290,7 @@ class SES_AI_M_TENANTTest {
         assertThat(tenant.getTenantStatusCd()).isEqualTo("01");
         assertThat(tenant.getMatchMustLevel()).isEqualTo(EvaluateType.PartiallyMet);
         assertThat(tenant.getMatchWantLevel()).isEqualTo(EvaluateType.NotMet);
+        assertThat(tenant.getMonthlyIngestLimit()).isEqualTo(1000L);
       }
 
       /**
@@ -292,7 +329,7 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", null, null, REGISTER_DATE_TEXT, "U001")
+                .row(TENANT_ID, "テナントA", "01", null, null, REGISTER_DATE_TEXT, "U001", 1000L)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
 
@@ -300,6 +337,37 @@ class SES_AI_M_TENANTTest {
 
         assertThat(tenant.getMatchMustLevel()).isNull();
         assertThat(tenant.getMatchWantLevel()).isNull();
+      }
+
+      /**
+       * 月次取込上限の列が NULL の行を読み込む場合に、上限を null として読み込むことを確かめる。 NULL は無制限として扱うため、0 のような値に変換しない。
+       *
+       * @given テナントIDが "T001"、SELECT の結果が 1 行で月次取込上限が NULL
+       * @when selectByPk を接続で実行する
+       * @then trueを返し、月次取込上限を null のまま読み込む
+       */
+      @MockDbConnection
+      @Test
+      void 月次取込上限が未設定の行の場合_上限をnullで読み込んでtrueを返す(final Connection connection) throws SQLException {
+        JdbcMocks.stubQuery(
+            connection,
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "FullyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
+                .build());
+        SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+
+        assertThat(tenant.selectByPk(connection)).isTrue();
+
+        assertThat(tenant.getMonthlyIngestLimit()).isNull();
       }
 
       /**
@@ -329,11 +397,12 @@ class SES_AI_M_TENANTTest {
     class 正常系 {
 
       /**
-       * テナントIDが一致する行のテナント名、ステータス区分、マッチング強度を更新することを確かめる。 テナント情報とテナントごとの絞り込みの強さの変更を保存する。
+       * テナントIDが一致する行のテナント名、ステータス区分、マッチング強度、月次取込上限を更新することを確かめる。 テナント情報と上限の変更を保存する。
        *
-       * @given テナントIDが "T001"、テナント名が "テナントB"、ステータス区分が "02"、必須が PartiallyMet、尚可が FullyMet、更新件数が 1 件
+       * @given テナントIDが "T001"、テナント名が "テナントB"、ステータス区分が "02"、必須が PartiallyMet、尚可が FullyMet、月次取込上限が
+       *     2000、更新件数が 1 件
        * @when updateByPk を接続で実行する
-       * @then テナント名、ステータス区分、必須、尚可、テナントIDの順に設定して更新し、trueを返す
+       * @then テナント名、ステータス区分、必須、尚可、月次取込上限、テナントIDの順に設定して更新し、trueを返す
        */
       @MockDbConnection
       @Test
@@ -344,18 +413,21 @@ class SES_AI_M_TENANTTest {
         tenant.setTenantStatusCd("02");
         tenant.setMatchMustLevel(EvaluateType.PartiallyMet);
         tenant.setMatchWantLevel(EvaluateType.FullyMet);
+        tenant.setMonthlyIngestLimit(2000L);
 
         assertThat(tenant.updateByPk(connection)).isTrue();
 
         verify(connection)
             .prepareStatement(
                 "UPDATE SES_AI_M_TENANT SET tenant_name = ?, tenant_status_cd = ?,"
-                    + " match_must_level = ?, match_want_level = ? WHERE tenant_id = ?");
+                    + " match_must_level = ?, match_want_level = ?, monthly_ingest_limit = ?"
+                    + " WHERE tenant_id = ?");
         verify(statement).setString(1, "テナントB");
         verify(statement).setString(2, "02");
         verify(statement).setString(3, "PartiallyMet");
         verify(statement).setString(4, "FullyMet");
-        verify(statement).setString(5, TENANT_ID);
+        verify(statement).setObject(5, 2000L);
+        verify(statement).setString(6, TENANT_ID);
       }
     }
 
@@ -647,7 +719,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "02", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "02",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
         assertThat(tenant.selectByPk(connection)).isTrue();
@@ -670,7 +750,15 @@ class SES_AI_M_TENANTTest {
             connection,
             MockResultSetBuilder.builder()
                 .columns(COLUMNS)
-                .row(TENANT_ID, "テナントA", "01", "PartiallyMet", "NotMet", REGISTER_DATE_TEXT, "U001")
+                .row(
+                    TENANT_ID,
+                    "テナントA",
+                    "01",
+                    "PartiallyMet",
+                    "NotMet",
+                    REGISTER_DATE_TEXT,
+                    "U001",
+                    null)
                 .build());
         SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
         assertThat(tenant.selectByPk(connection)).isTrue();
@@ -714,6 +802,323 @@ class SES_AI_M_TENANTTest {
         assertThat(tenant.selectByPk(connection)).isFalse();
 
         assertThat(tenant.isSuspended()).isFalse();
+      }
+    }
+  }
+
+  /**
+   * 上限を指定したテナントを作る。
+   *
+   * @param limit 月次取込上限。null は無制限
+   * @return テナント
+   */
+  private static SES_AI_M_TENANT テナントを作る(final Long limit) {
+    SES_AI_M_TENANT tenant = new SES_AI_M_TENANT(TENANT_ID);
+    tenant.setMonthlyIngestLimit(limit);
+    return tenant;
+  }
+
+  /**
+   * テナントのクラスのログを集めるアペンダーを付ける。 テストの後に外す必要があるため、呼び出し側で detach する。
+   *
+   * @return 付けたアペンダー
+   */
+  private static ListAppender<ILoggingEvent> ログを集める() {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(SES_AI_M_TENANT.class)).addAppender(appender);
+    return appender;
+  }
+
+  /**
+   * テナントのクラスのログを集めるアペンダーを外す。
+   *
+   * @param appender 外すアペンダー
+   */
+  private static void ログの収集を止める(final ListAppender<ILoggingEvent> appender) {
+    ((Logger) LoggerFactory.getLogger(SES_AI_M_TENANT.class)).detachAppender(appender);
+  }
+
+  @Nested
+  class isIngestUnlimited {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 上限が1000の場合に、無制限ではないと判定することを確かめる。 有効な上限のテナントだけ停止と通知を判定する仕様を守るためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 1000
+       * @when isIngestUnlimited を実行する
+       * @then falseを返す
+       */
+      @Test
+      void 上限が1000の場合_falseを返す() {
+        assertThat(テナントを作る(1000L).isIngestUnlimited()).isFalse();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 上限が未設定の場合に、無制限と判定することを確かめる。 上限が NULL のテナントは停止も通知もしない仕様を守るためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が null
+       * @when isIngestUnlimited を実行する
+       * @then trueを返す
+       */
+      @Test
+      void 上限がnullの場合_trueを返す() {
+        assertThat(テナントを作る(null).isIngestUnlimited()).isTrue();
+      }
+
+      /**
+       * 上限が 0 以下の場合に、無制限と判定して WARN のログを残すことを確かめる。 DB の想定外の値で取込を誤って止めないため、運用で気付けるようにするためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 0 または -1
+       * @when isIngestUnlimited を実行する
+       * @then trueを返し、WARN のログを1件以上残す
+       */
+      @ParameterizedTest
+      @ValueSource(longs = {0L, -1L})
+      void 上限が0以下の場合_trueを返す(final long limit) {
+        ListAppender<ILoggingEvent> appender = ログを集める();
+        boolean unlimited;
+        try {
+          unlimited = テナントを作る(limit).isIngestUnlimited();
+        } finally {
+          ログの収集を止める(appender);
+        }
+
+        assertThat(unlimited).isTrue();
+        assertThat(appender.list)
+            .anyMatch(
+                event ->
+                    event.getLevel() == Level.WARN
+                        && event.getFormattedMessage().contains(TENANT_ID));
+      }
+    }
+  }
+
+  @Nested
+  class judge {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 件数が閾値に達しない場合に、区分 NONE を返すことを確かめる。 閾値に達するまでは取込を止めず、通知も送らないためである。
+       *
+       * @given 上限と件数が CsvSource の各行の値、件数は 80 パーセント未満
+       * @when judge を件数で実行する
+       * @then NONEを返す
+       */
+      @ParameterizedTest
+      @CsvSource({"1000, 799", "7, 5"})
+      void 件数が閾値未満の場合_NONEを返す(final long limit, final long count) {
+        assertThat(テナントを作る(limit).judge(count)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 件数が 80 パーセント以上の場合に、区分 WARN80 を返すことを確かめる。 90 パーセントに達する前に、利用者へ警告するためである。
+       *
+       * @given 上限と件数が CsvSource の各行の値、件数は 80 パーセント以上 90 パーセント未満
+       * @when judge を件数で実行する
+       * @then WARN80を返す
+       */
+      @ParameterizedTest
+      @CsvSource({"1000, 800", "7, 6"})
+      void 件数が80パーセント以上の場合_WARN80を返す(final long limit, final long count) {
+        assertThat(テナントを作る(limit).judge(count)).isEqualTo(IngestLimitLevel.WARN80);
+      }
+
+      /**
+       * 件数が 90 パーセント以上の場合に、区分 WARN90 を返すことを確かめる。 停止の前に、より強い警告を利用者に伝えるためである。
+       *
+       * @given 上限が 1000、件数が 900
+       * @when judge を件数で実行する
+       * @then WARN90を返す
+       */
+      @Test
+      void 件数が90パーセント以上の場合_WARN90を返す() {
+        assertThat(テナントを作る(1000L).judge(900L)).isEqualTo(IngestLimitLevel.WARN90);
+      }
+
+      /**
+       * 件数が上限以上の場合に、区分 STOPPED を返すことを確かめる。 上限に達したら取込を止めるため、停止の区分を返す必要がある。
+       *
+       * @given 上限が 1000、件数が上限ちょうどと上限超えの CsvSource の各行の値
+       * @when judge を件数で実行する
+       * @then STOPPEDを返す
+       */
+      @ParameterizedTest
+      @CsvSource({"1000, 1000", "1000, 1001"})
+      void 件数が上限以上の場合_STOPPEDを返す(final long limit, final long count) {
+        assertThat(テナントを作る(limit).judge(count)).isEqualTo(IngestLimitLevel.STOPPED);
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 上限が未設定の場合に、件数が多くても停止や警告にならないことを確かめる。 上限が NULL のテナントは件数に関係なく取込を止めないためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が null、件数が 100000
+       * @when judge を件数で実行する
+       * @then NONEを返す
+       */
+      @Test
+      void 上限がnullの場合_件数が100000でもNONEを返す() {
+        assertThat(テナントを作る(null).judge(100000L)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 上限が 0 以下の場合に、件数が多くても停止や警告にならないことを確かめる。 DB の想定外の値で、テナントを誤って止めないためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 0 または -1、件数が 100000
+       * @when judge を件数で実行する
+       * @then NONEを返す
+       */
+      @ParameterizedTest
+      @ValueSource(longs = {0L, -1L})
+      void 上限が0以下の場合_件数が100000でもNONEを返す(final long limit) {
+        assertThat(テナントを作る(limit).judge(100000L)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 翌月になり件数が 0 に戻った場合に、区分 NONE を返して取込を再開できることを確かめる。 停止は翌月の件数で自動的に解除されるためである。
+       *
+       * @given 上限が 1000、件数が 0
+       * @when judge を件数で実行する
+       * @then NONEを返す
+       */
+      @Test
+      void 件数が0の場合_NONEを返す() {
+        assertThat(テナントを作る(1000L).judge(0L)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 上限を引き上げた当月で、件数が新しい上限より少なければ取込を再開できることを確かめる。 上限を増やしたときに、当月中でも停止を解除するためである。
+       *
+       * @given 上限が 2000 に引き上げられ、件数が 1000
+       * @when judge を件数で実行する
+       * @then NONEを返す
+       */
+      @Test
+      void 上限を2000に引き上げた件数が1000の場合_NONEを返す() {
+        assertThat(テナントを作る(2000L).judge(1000L)).isEqualTo(IngestLimitLevel.NONE);
+      }
+    }
+  }
+
+  @Nested
+  class crossedLevel {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 件数が 80 パーセントを跨いだ場合に、区分 WARN80 を返すことを確かめる。 通知は閾値を跨いだときだけ送るため、跨いだ区分を判定の結果にする。
+       *
+       * @given 上限と加算の前の件数と加算の後の件数が CsvSource の各行の値、799 から 800 と 5 から 6
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then WARN80を返す
+       */
+      @ParameterizedTest
+      @CsvSource({"1000, 799, 800", "7, 5, 6"})
+      void 件数が80パーセントを跨いだ場合_WARN80を返す(final long limit, final long before, final long after) {
+        assertThat(テナントを作る(limit).crossedLevel(before, after)).isEqualTo(IngestLimitLevel.WARN80);
+      }
+
+      /**
+       * 件数が 90 パーセントを跨いだ場合に、区分 WARN90 を返すことを確かめる。 停止の前に、90 パーセントの通知を1回だけ送るためである。
+       *
+       * @given 上限が 1000、加算の前が 899、加算の後が 900
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then WARN90を返す
+       */
+      @Test
+      void 件数が90パーセントを跨いだ場合_WARN90を返す() {
+        assertThat(テナントを作る(1000L).crossedLevel(899L, 900L)).isEqualTo(IngestLimitLevel.WARN90);
+      }
+
+      /**
+       * 80 パーセントと 90 パーセントを一度に跨いだ場合に、最大の閾値の WARN90 だけを返すことを確かめる。 同じ加算で通知が複数届くと利用者が混乱するためである。
+       *
+       * @given 上限が 1000、加算の前が 750、加算の後が 950
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then WARN90を返す
+       */
+      @Test
+      void 件数が80パーセントと90パーセントを一度に跨いだ場合_WARN90を返す() {
+        assertThat(テナントを作る(1000L).crossedLevel(750L, 950L)).isEqualTo(IngestLimitLevel.WARN90);
+      }
+
+      /**
+       * 件数が上限を跨いだ場合に、区分 STOPPED を返すことを確かめる。 上限に達した時点で取込を止めたことを利用者に伝えるためである。
+       *
+       * @given 上限が 1000、加算の前が 999、加算の後が 1000
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then STOPPEDを返す
+       */
+      @Test
+      void 件数が上限を跨いだ場合_STOPPEDを返す() {
+        assertThat(テナントを作る(1000L).crossedLevel(999L, 1000L)).isEqualTo(IngestLimitLevel.STOPPED);
+      }
+
+      /**
+       * 件数が一度に上限まで跨いだ場合に、停止の STOPPED だけを返すことを確かめる。 80 と 90 と 100 を同時に跨いでも、停止の通知の1件だけにするためである。
+       *
+       * @given 上限が 1000、加算の前が 750、加算の後が 1000
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then STOPPEDを返す
+       */
+      @Test
+      void 件数が一度に上限まで跨いだ場合_STOPPEDを返す() {
+        assertThat(テナントを作る(1000L).crossedLevel(750L, 1000L)).isEqualTo(IngestLimitLevel.STOPPED);
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 件数が閾値を跨がない場合に、区分 NONE を返すことを確かめる。 閾値を跨いだ1回だけ通知し、同じ通知を繰り返し送らないためである。
+       *
+       * @given 上限が 1000、加算の前後の件数が CsvSource の各行の値、800 から 801 と 1000 から 1001
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then NONEを返す
+       */
+      @ParameterizedTest
+      @CsvSource({"800, 801", "1000, 1001"})
+      void 件数が閾値を跨がない場合_NONEを返す(final long before, final long after) {
+        assertThat(テナントを作る(1000L).crossedLevel(before, after)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 上限が未設定の場合に、件数が閾値を跨いでも区分 NONE を返すことを確かめる。 上限が NULL のテナントは通知しない仕様を守るためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が null、加算の前が 999、加算の後が 1000
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then NONEを返す
+       */
+      @Test
+      void 上限がnullの場合_跨いでもNONEを返す() {
+        assertThat(テナントを作る(null).crossedLevel(999L, 1000L)).isEqualTo(IngestLimitLevel.NONE);
+      }
+
+      /**
+       * 上限が 0 の場合に、件数が閾値を跨いでも区分 NONE を返すことを確かめる。 DB の想定外の値で、通知を誤って送らないためである。
+       *
+       * @given テナントIDが "T001"、月次取込上限が 0、加算の前が 999、加算の後が 1000
+       * @when crossedLevel を加算の前後の件数で実行する
+       * @then NONEを返す
+       */
+      @Test
+      void 上限が0の場合_跨いでもNONEを返す() {
+        assertThat(テナントを作る(0L).crossedLevel(999L, 1000L)).isEqualTo(IngestLimitLevel.NONE);
       }
     }
   }
