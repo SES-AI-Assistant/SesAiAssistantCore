@@ -390,6 +390,8 @@ class SchemaGeneratorTest {
         Map<String, Object> projectProps = properties(projectItems);
 
         assertThat(projectExperiences).doesNotContainKey("maxItems");
+        assertThat(String.valueOf(projectExperiences.get("description")))
+            .contains("表の改行等で1つの案件が複数行に分かれている場合は1件に統合し、同一案件を重複して出力しないこと");
         assertThat(projectProps)
             .containsOnlyKeys("start_month", "end_month", "skills", "perspective");
         assertThat(properties(schema)).containsOnlyKeys("project_experiences");
@@ -397,11 +399,13 @@ class SchemaGeneratorTest {
             .containsEntry("pattern", "^[0-9]{4}年([1-9]|1[0-2])月$")
             .extractingByKey("description")
             .asString()
+            .contains("期間欄の上段に終了月・下段に開始月がある降順縦並びの表では、古い年月を start_month、新しい年月を end_month に設定すること")
             .endsWith("本日は2026年11月22日である。");
         assertThat(castMap(projectProps.get("end_month")))
             .containsEntry("pattern", "^[0-9]{4}年([1-9]|1[0-2])月$")
             .extractingByKey("description")
             .asString()
+            .contains("期間欄の上段に終了月・下段に開始月がある降順縦並びの表では、古い年月を start_month、新しい年月を end_month に設定すること")
             .endsWith("本日は2026年11月22日である。");
         assertThat(
                 SchemaGenerator.generate(SkillsheetInfoSchema.ProjectExperience.class)

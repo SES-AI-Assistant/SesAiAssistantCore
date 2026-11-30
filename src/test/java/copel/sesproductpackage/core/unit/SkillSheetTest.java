@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.core.SdkBytes;
@@ -179,6 +180,57 @@ class SkillSheetTest {
         stream.endText();
       }
       document.save(out);
+      return out.toByteArray();
+    }
+  }
+
+  /**
+   * Excel の xlsx 形式のバイト列を作る。1 シート目に "a", 1.5、2 シート目に "b", 2.5 を入れる。
+   *
+   * @return 複数シートを持つ xlsx のバイト列
+   * @throws IOException 作成に失敗した場合
+   */
+  private static byte[] multiSheetXlsxを作る() throws IOException {
+    try (XSSFWorkbook workbook = new XSSFWorkbook();
+        ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      Row row1 = workbook.createSheet("経歴1").createRow(0);
+      row1.createCell(0).setCellValue("a");
+      row1.createCell(1).setCellValue(1.5);
+      Row row2 = workbook.createSheet("経歴2").createRow(0);
+      row2.createCell(0).setCellValue("b");
+      row2.createCell(1).setCellValue(2.5);
+      workbook.write(out);
+      return out.toByteArray();
+    }
+  }
+
+  /**
+   * Excel の xls 形式のバイト列を作る。1 シート目に "a"、2 シート目に "b" を入れる。
+   *
+   * @return 複数シートを持つ xls のバイト列
+   * @throws IOException 作成に失敗した場合
+   */
+  private static byte[] multiSheetXlsを作る() throws IOException {
+    try (HSSFWorkbook workbook = new HSSFWorkbook();
+        ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      workbook.createSheet("経歴1").createRow(0).createCell(0).setCellValue("a");
+      workbook.createSheet("経歴2").createRow(0).createCell(0).setCellValue("b");
+      workbook.write(out);
+      return out.toByteArray();
+    }
+  }
+
+  /**
+   * 空のシートだけを持つ xlsx のバイト列を作る。
+   *
+   * @return 空の xlsx のバイト列
+   * @throws IOException 作成に失敗した場合
+   */
+  private static byte[] emptyXlsxを作る() throws IOException {
+    try (XSSFWorkbook workbook = new XSSFWorkbook();
+        ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      workbook.createSheet("空シート");
+      workbook.write(out);
       return out.toByteArray();
     }
   }
@@ -443,6 +495,285 @@ class SkillSheetTest {
         skillSheet.setFileContentFromByte(new byte[] {1});
 
         assertThat(skillSheet.getFileContent()).isNull();
+      }
+
+      /**
+       * markitdown-lambda が正常応答で空文字を返した場合に、WARN ログへ空テキスト理由を出力することを確かめる。 error
+       * が空でも不明なエラーと誤認させないためである。
+       *
+       * @given markitdown-lambda が空の markdown を持つ正常 JSON を返す
+       * @when setFileContentFromByte を実行する
+       * @then WARN ログに "抽出されたテキストが空でした" が含まれ "不明なエラー" が含まれない
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void markitdownが正常応答で空文字を返す場合_空テキスト理由のWARNログとフォールバック本文を更新する() throws IOException {
+        markitdownが応答する("{\"success\":true,\"markdown\":\"\"}");
+        SkillSheet skillSheet = new SkillSheet("F001", "skill.xlsx", null);
+
+        skillSheet.setFileContentFromByte(xlsxを作る());
+
+        assertThat(skillSheet.getFileContent()).isEqualTo("a,1.5,\n");
+        assertThat(logAppender.list)
+            .filteredOn(event -> event.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("抽出されたテキストが空でした"))
+            .noneMatch(msg -> msg.contains("不明なエラー"));
+      }
+    }
+  }
+
+  @Nested
+  class setFileContentFromS3 {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * S3 バケットとキーを指定した場合、S3 参照モードで markitdown-lambda を呼び出して本文を設定することを確かめる。 S3 上の原本を Base64
+       * 化せずに直接変換するためである。
+       *
+       * @given ファイル名 "skill.xlsx"、S3 バケット "skillsheet-bucket"、キー "F001_skill.xlsx"
+       * @when setFileContentFromS3 を実行する
+       * @then S3 参照ペイロードで Lambda を呼び出し、返却 Markdown で本文を更新する
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3参照が有効な場合_S3モードでmarkitdownを呼び出し本文を更新する() throws IOException {
+        markitdownが応答する("{\"success\":true,\"markdown\":\"# S3本文\"}");
+        SkillSheet skillSheet = new SkillSheet("F001", "skill.xlsx", null);
+
+        skillSheet.setFileContentFromS3("skillsheet-bucket", "F001_skill.xlsx", new byte[] {1});
+
+        assertThat(skillSheet.getFileContent()).isEqualTo("# S3本文");
+        ArgumentCaptor<InvokeRequest> captor = ArgumentCaptor.forClass(InvokeRequest.class);
+        verify(lambdaClient).invoke(captor.capture());
+        String sentJson = captor.getValue().payload().asUtf8String();
+        assertThat(sentJson)
+            .contains("\"bucket\":\"skillsheet-bucket\"")
+            .contains("\"key\":\"F001_skill.xlsx\"")
+            .contains("\"filename\":\"skill.xlsx\"")
+            .doesNotContain("file_base64");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * S3 参照の markitdown-lambda 呼び出しが失敗した場合、fallbackData でローカルパースへフォールバックすることを確かめる。
+       * 変換基盤の一時障害時にも業務継続を保つためである。
+       *
+       * @given markitdown-lambda が失敗し、ファイル名 "SKILL.XLSX" の複数シート xlsx バイナリがある
+       * @when setFileContentFromS3 を実行する
+       * @then 大文字拡張子でも全シートから抽出した本文を設定し、WARN のみ出力する
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3モードが失敗した場合_ローカルパースの結果で本文を更新する() throws IOException {
+        markitdownが失敗する();
+        SkillSheet skillSheet = new SkillSheet("F001", "SKILL.XLSX", null);
+
+        skillSheet.setFileContentFromS3(
+            "skillsheet-bucket", "F001_SKILL.XLSX", multiSheetXlsxを作る());
+
+        assertThat(skillSheet.getFileContent()).isEqualTo("a,1.5,\nb,2.5,\n");
+        assertThat(logAppender.list)
+            .extracting(ILoggingEvent::getLevel)
+            .contains(Level.WARN)
+            .doesNotContain(Level.ERROR);
+      }
+
+      /**
+       * S3 モードが空文字を返した場合にローカルパースへフォールバックすることを確かめる。 空の応答のまま処理を継続して案件抽出を失敗させないためである。
+       *
+       * @given markitdown-lambda が空の markdown を返す、複数シートの xls バイナリ
+       * @when setFileContentFromS3 を実行する
+       * @then 全シートの本文を設定し、WARN ログに "抽出されたテキストが空でした" を出す
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3モードが空文字を返した場合_ローカルパースの結果で本文を更新する() throws IOException {
+        markitdownが応答する("{\"success\":true,\"markdown\":\"\"}");
+        SkillSheet skillSheet = new SkillSheet("F001", "SKILL.XLS", null);
+
+        skillSheet.setFileContentFromS3("skillsheet-bucket", "F001_SKILL.XLS", multiSheetXlsを作る());
+
+        assertThat(skillSheet.getFileContent()).isEqualTo("a,\nb,\n");
+        assertThat(logAppender.list)
+            .filteredOn(event -> event.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("抽出されたテキストが空でした"));
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * ファイル名が null の場合は Lambda を呼ばず何もしないことを確かめる。 拡張子が不明なファイルに対する無駄な外部呼び出しを防ぐためである。
+       *
+       * @given ファイル名が null
+       * @when setFileContentFromS3 を実行する
+       * @then Lambda を呼ばず fileContent も null のままにする
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void ファイル名がnullの場合_何もしない() throws IOException {
+        SkillSheet skillSheet = new SkillSheet("F001", null, null);
+
+        skillSheet.setFileContentFromS3("skillsheet-bucket", "F001_skill.xlsx", xlsxを作る());
+
+        verify(lambdaClient, org.mockito.Mockito.never()).invoke(any(InvokeRequest.class));
+        assertThat(skillSheet.getFileContent()).isNull();
+      }
+
+      /**
+       * S3 バケットまたはキーが未指定で fallbackData がある場合は、ローカルパースを実行することを確かめる。 S3
+       * 配置が無い経路でもフォールバックデータで抽出するためである。
+       *
+       * @given S3 バケットまたはキーが空白・null、fallbackData が xlsx バイナリ
+       * @when setFileContentFromS3 を実行する
+       * @then Lambda を呼ばずにローカルパースで本文を設定する
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3情報が未指定でfallbackDataがある場合_ローカルパースの結果で本文を更新する() throws IOException {
+        SkillSheet skillSheet1 = new SkillSheet("F001", "skill.xlsx", null);
+        skillSheet1.setFileContentFromS3(null, "key", xlsxを作る());
+        assertThat(skillSheet1.getFileContent()).isEqualTo("a,1.5,\n");
+
+        SkillSheet skillSheet2 = new SkillSheet("F001", "skill.xlsx", null);
+        skillSheet2.setFileContentFromS3(" ", "key", xlsxを作る());
+        assertThat(skillSheet2.getFileContent()).isEqualTo("a,1.5,\n");
+
+        SkillSheet skillSheet3 = new SkillSheet("F001", "skill.xlsx", null);
+        skillSheet3.setFileContentFromS3("bucket", null, xlsxを作る());
+        assertThat(skillSheet3.getFileContent()).isEqualTo("a,1.5,\n");
+
+        SkillSheet skillSheet4 = new SkillSheet("F001", "skill.xlsx", null);
+        skillSheet4.setFileContentFromS3("bucket", "  ", xlsxを作る());
+        assertThat(skillSheet4.getFileContent()).isEqualTo("a,1.5,\n");
+
+        verify(lambdaClient, org.mockito.Mockito.never()).invoke(any(InvokeRequest.class));
+      }
+
+      /**
+       * S3 情報が未指定かつ fallbackData も null の場合は何もしないことを確かめる。 入力手段が一切無い場合に安全に処理をスキップするためである。
+       *
+       * @given S3 バケットが null、fallbackData が null
+       * @when setFileContentFromS3 を実行する
+       * @then fileContent は null のままにする
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3情報が未指定かつfallbackDataもnullの場合_何もしない() throws IOException {
+        SkillSheet skillSheet = new SkillSheet("F001", "skill.xlsx", null);
+
+        skillSheet.setFileContentFromS3(null, null, null);
+
+        verify(lambdaClient, org.mockito.Mockito.never()).invoke(any(InvokeRequest.class));
+        assertThat(skillSheet.getFileContent()).isNull();
+      }
+
+      /**
+       * S3 モードが失敗し fallbackData が null の場合でも例外を投げないことを確かめる。 フォールバック用データが無い場合も安全に中断できるようにするためである。
+       *
+       * @given markitdown-lambda が失敗する、fallbackData が null
+       * @when setFileContentFromS3 を実行する
+       * @then 例外を投げず fileContent は null のままにする
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void S3モードが失敗しfallbackDataがnullの場合_何もしない() throws IOException {
+        markitdownが失敗する();
+        SkillSheet skillSheet = new SkillSheet("F001", "skill.xlsx", null);
+
+        skillSheet.setFileContentFromS3("skillsheet-bucket", "F001_skill.xlsx", null);
+
+        assertThat(skillSheet.getFileContent()).isNull();
+      }
+    }
+  }
+
+  @Nested
+  class fallbackLocalParse {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 拡張子が大文字であっても大文字小文字を区別せず抽出できることを確かめる。 クライアントがアップロードした大文字拡張子ファイルでも解析できるようにするためである。
+       *
+       * @given 大文字拡張子のファイル名と各形式のバイナリ
+       * @when fallbackLocalParse を実行する
+       * @then すべての形式で本文が抽出される
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void 大文字拡張子の場合_全形式から抽出した本文を更新する() throws IOException {
+        SkillSheet docx = new SkillSheet("F001", "SKILL.DOCX", null);
+        docx.fallbackLocalParse(docxを作る());
+        assertThat(docx.getFileContent()).isEqualTo("本文\nセル\t\n");
+
+        SkillSheet doc = new SkillSheet("F001", "SKILL.DOC", null);
+        doc.fallbackLocalParse(docを読み込む());
+        assertThat(doc.getFileContent()).contains("本文");
+
+        SkillSheet pdf = new SkillSheet("F001", "SKILL.PDF", null);
+        pdf.fallbackLocalParse(pdfを作る());
+        assertThat(pdf.getFileContent()).contains("Hello");
+
+        SkillSheet xlsx = new SkillSheet("F001", "SKILL.XLSX", null);
+        xlsx.fallbackLocalParse(multiSheetXlsxを作る());
+        assertThat(xlsx.getFileContent()).isEqualTo("a,1.5,\nb,2.5,\n");
+
+        SkillSheet xls = new SkillSheet("F001", "SKILL.XLS", null);
+        xls.fallbackLocalParse(multiSheetXlsを作る());
+        assertThat(xls.getFileContent()).isEqualTo("a,\nb,\n");
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * ファイル名またはデータが null の場合は何もしないことを確かめる。 不完全な入力で NullPointerException を起こさないためである。
+       *
+       * @given ファイル名が null、またはデータが null
+       * @when fallbackLocalParse を実行する
+       * @then fileContent は null のままにする
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void ファイル名またはデータがnullの場合_何もしない() throws IOException {
+        SkillSheet noName = new SkillSheet("F001", null, null);
+        noName.fallbackLocalParse(xlsxを作る());
+        assertThat(noName.getFileContent()).isNull();
+
+        SkillSheet noData = new SkillSheet("F001", "skill.xlsx", null);
+        noData.fallbackLocalParse(null);
+        assertThat(noData.getFileContent()).isNull();
+      }
+
+      /**
+       * ローカルフォールバックで抽出したテキストが 0 文字の場合に、空テキストである旨を INFO ログに出力することを確かめる。 解析不能な空ファイルの原因調査を容易にするためである。
+       *
+       * @given 空のシートだけを持つ xlsx バイナリ
+       * @when fallbackLocalParse を実行する
+       * @then fileContent が空文字になり、INFO ログへ 0 文字である旨を出力する
+       * @throws IOException 読み込みに失敗した場合
+       */
+      @Test
+      void 抽出結果が0文字の場合_空文字で本文を更新する() throws IOException {
+        SkillSheet empty = new SkillSheet("F001", "empty.xlsx", null);
+        empty.fallbackLocalParse(emptyXlsxを作る());
+
+        assertThat(empty.getFileContent()).isEmpty();
+        assertThat(logAppender.list)
+            .filteredOn(event -> event.getLevel() == Level.INFO)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("0文字"));
       }
     }
   }
@@ -738,6 +1069,29 @@ class SkillSheetTest {
         sheet.removeNoiseLines();
 
         assertThat(sheet.getFileContent()).isEqualTo("い".repeat(15000));
+      }
+
+      /**
+       * Markdown 表の NaN セルと Unnamed ヘッダーを空欄へ正規化し、空セル列を圧縮することを確かめる。 無意味な空列と空行を除いてトークン数を抑えるためである。
+       *
+       * @given Unnamed と NaN 列および NaN のみ行を含む Markdown 表
+       * @when removeNoiseLines を実行する
+       * @then 空セル列と空セル行を除去した本文を返す
+       */
+      @Test
+      void Markdown表にNaNと空セル列がある場合_圧縮した本文を返す() {
+        SkillSheet sheet =
+            new SkillSheet(
+                "F001",
+                "skill.xlsx",
+                "| Unnamed: 0 | 案件 | Unnamed: 2 |\n"
+                    + "| --- | --- | --- |\n"
+                    + "| NaN | 基幹改修 | NaN |\n"
+                    + "| NaN | NaN | NaN |");
+
+        sheet.removeNoiseLines();
+
+        assertThat(sheet.getFileContent()).isEqualTo("| 案件 |\n| --- |\n| 基幹改修 |");
       }
     }
 

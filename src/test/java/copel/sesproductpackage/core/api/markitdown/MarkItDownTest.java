@@ -120,6 +120,74 @@ class MarkItDownTest {
       }
 
       /**
+       * S3 参照の bucket と key を指定したリクエストが、JSON に s3 オブジェクトとしてシリアライズされて invoke されることを確かめる。 S3
+       * 上の大容量スキルシートを Base64 展開なしで変換するためである。
+       *
+       * @given bucket が "bkt" と key が "F001_skill.xlsx" の S3 参照および filename が "skill.xlsx" のリクエスト
+       * @when invoke を呼び出す
+       * @then ペイロード JSON に s3 の bucket と key および filename を含み file_base64 を含まない電文を送信する
+       */
+      @Test
+      void S3参照リクエストの場合_s3オブジェクトを含むJSONを送信する() throws Exception {
+        try (MockedStatic<LambdaClient> lc = mockStatic(LambdaClient.class)) {
+          LambdaClient client = prepareClient(lc);
+          when(client.invoke(any(InvokeRequest.class))).thenReturn(payload(SUCCESS_JSON, null));
+          MarkItDown.MarkitdownLambdaRequestEntity s3Req =
+              MarkItDown.MarkitdownLambdaRequestEntity.builder()
+                  .s3(
+                      MarkItDown.MarkitdownLambdaRequestEntity.S3ObjectRef.builder()
+                          .bucket("bkt")
+                          .key("F001_skill.xlsx")
+                          .build())
+                  .filename("skill.xlsx")
+                  .build();
+
+          MarkItDown.MarkitdownLambdaResponseEntity result = MarkItDown.invoke(s3Req);
+
+          assertThat(result.hasUsableMarkdown()).isTrue();
+          ArgumentCaptor<InvokeRequest> captor = ArgumentCaptor.forClass(InvokeRequest.class);
+          verify(client).invoke(captor.capture());
+          String sentJson = captor.getValue().payload().asUtf8String();
+          assertThat(sentJson)
+              .contains("\"s3\":{\"bucket\":\"bkt\",\"key\":\"F001_skill.xlsx\"}")
+              .contains("\"filename\":\"skill.xlsx\"")
+              .doesNotContain("file_base64");
+        }
+      }
+
+      /**
+       * 成功かつ非空の Markdown が返された場合に、使用可能フラグと失敗理由の判定ができることを確かめる。 応答結果の成否判定と空文字時の理由メッセージを統一するためである。
+       *
+       * @given 正常で本文ありの JSON、正常で空文字の JSON、エラー詳細付きの失敗 JSON、エラー詳細なしの失敗 JSON
+       * @when invoke をそれぞれの応答で呼び出す
+       * @then 使用可能判定は本文ありのみ true、失敗理由は状態に応じた文言を返す
+       */
+      @Test
+      void 成功本文ありや各種失敗応答の場合_使用可能判定と失敗理由を返す() throws Exception {
+        try (MockedStatic<LambdaClient> lc = mockStatic(LambdaClient.class)) {
+          LambdaClient client = prepareClient(lc);
+          when(client.invoke(any(InvokeRequest.class)))
+              .thenReturn(
+                  payload("{\"success\":true,\"markdown\":\"# 本文\"}", null),
+                  payload("{\"success\":true,\"markdown\":\"\"}", null),
+                  payload(
+                      "{\"success\":false,\"error\":{\"type\":\"ValueError\",\"message\":\"サイズ超過\"}}",
+                      null),
+                  payload("{\"success\":false}", null));
+
+          MarkItDown.MarkitdownLambdaResponseEntity usable = MarkItDown.invoke(request());
+          MarkItDown.MarkitdownLambdaResponseEntity emptySuccess = MarkItDown.invoke(request());
+          MarkItDown.MarkitdownLambdaResponseEntity withError = MarkItDown.invoke(request());
+          MarkItDown.MarkitdownLambdaResponseEntity withoutError = MarkItDown.invoke(request());
+
+          assertThat(usable.hasUsableMarkdown()).isTrue();
+          assertThat(emptySuccess.failureReason()).isEqualTo("抽出されたテキストが空でした");
+          assertThat(withError.failureReason()).isEqualTo("サイズ超過");
+          assertThat(withoutError.failureReason()).isEqualTo("不明なエラー");
+        }
+      }
+
+      /**
        * AWS_REGION が指定されている場合に、そのリージョンでクライアントを作ることを確かめる。 関数を置いたリージョンへ呼び出すため、環境変数の値を使うことを守る。
        *
        * @given 環境変数 AWS_REGION が us-east-1 である
@@ -347,6 +415,51 @@ class MarkItDownTest {
                     verify(builder).region(Region.AP_NORTHEAST_1);
                   }
                 });
+      }
+
+      /**
+       * 本文が null や空白のみ、または success が false の場合は使用可能判定が false であることを確かめる。
+       * 空応答や失敗応答を本文として採用しないようにするためである。
+       *
+       * @given 本文 null、空白のみ、および success が false の各応答 JSON
+       * @when invoke をそれぞれの応答で呼び出す
+       * @then すべての応答で使用可能判定 false を返す
+       */
+      @Test
+      void 本文が空や空白または失敗応答の場合_使用可能フラグfalseを返す() throws Exception {
+        try (MockedStatic<LambdaClient> lc = mockStatic(LambdaClient.class)) {
+          LambdaClient client = prepareClient(lc);
+          when(client.invoke(any(InvokeRequest.class)))
+              .thenReturn(
+                  payload("{\"success\":true,\"markdown\":null}", null),
+                  payload("{\"success\":true,\"markdown\":\"  \"}", null),
+                  payload("{\"success\":false,\"markdown\":\"# 本文\"}", null));
+
+          assertThat(MarkItDown.invoke(request()).hasUsableMarkdown()).isFalse();
+          assertThat(MarkItDown.invoke(request()).hasUsableMarkdown()).isFalse();
+          assertThat(MarkItDown.invoke(request()).hasUsableMarkdown()).isFalse();
+        }
+      }
+
+      /**
+       * error の message が null や空白の場合は不明なエラーへフォールバックすることを確かめる。 異常詳細が欠けていても WARN ログ理由を空にしないためである。
+       *
+       * @given error の message が null の JSON と空白のみの JSON
+       * @when invoke をそれぞれの応答で呼び出す
+       * @then どちらも失敗理由に "不明なエラー" を返す
+       */
+      @Test
+      void errorのmessageがnullまたは空白の場合_不明なエラーの理由を返す() throws Exception {
+        try (MockedStatic<LambdaClient> lc = mockStatic(LambdaClient.class)) {
+          LambdaClient client = prepareClient(lc);
+          when(client.invoke(any(InvokeRequest.class)))
+              .thenReturn(
+                  payload("{\"success\":false,\"error\":{\"message\":null}}", null),
+                  payload("{\"success\":false,\"error\":{\"message\":\"  \"}}", null));
+
+          assertThat(MarkItDown.invoke(request()).failureReason()).isEqualTo("不明なエラー");
+          assertThat(MarkItDown.invoke(request()).failureReason()).isEqualTo("不明なエラー");
+        }
       }
     }
   }

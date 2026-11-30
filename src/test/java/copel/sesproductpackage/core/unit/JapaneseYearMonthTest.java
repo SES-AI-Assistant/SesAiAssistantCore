@@ -2,6 +2,9 @@ package copel.sesproductpackage.core.unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -37,6 +40,32 @@ class JapaneseYearMonthTest {
       @Test
       void 前後に空白がある場合_空白を除いて解釈した年月を返す() {
         assertThat(JapaneseYearMonth.parse(" 2023年4月 ").map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2023年4月");
+      }
+
+      /**
+       * 日を含む文字列から日を切り捨てて年月にすることを確かめる。 日付まで記載されたスキルシートでも集計対象から外さないためである。
+       *
+       * @given 文字列が "2023年4月15日"
+       * @when parse を実行する
+       * @then 日を切り捨てた表記が "2023年4月" の年月を返す
+       */
+      @Test
+      void 日を含む年月日の文字列の場合_日を切り捨てた年月を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月15日").map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2023年4月");
+      }
+
+      /**
+       * 前後に空白がある年月日も日を切り捨てて解釈することを確かめる。 AIの出力の空白や日付表記で案件を落とさないためである。
+       *
+       * @given 文字列が前後に空白を持つ " 2023年4月15日 "
+       * @when parse を実行する
+       * @then 空白を除き日を切り捨てた表記が "2023年4月" の年月を返す
+       */
+      @Test
+      void 前後に空白がある年月日の場合_空白を除き日を切り捨てた年月を返す() {
+        assertThat(JapaneseYearMonth.parse(" 2023年4月15日 ").map(JapaneseYearMonth::toJapaneseFormat))
             .contains("2023年4月");
       }
     }
@@ -79,6 +108,42 @@ class JapaneseYearMonthTest {
       void 斜線の表記の場合_空を返す() {
         assertThat(JapaneseYearMonth.parse("2023/4")).isEmpty();
       }
+
+      /**
+       * 年のみの文字列は月が不明なため解釈できないことを確かめる。 月数が確定できない案件を集計に混ぜないためである。
+       *
+       * @given 文字列が "2023年"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 年のみの表記の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年")).isEmpty();
+      }
+
+      /**
+       * 日の単位が欠けた文字列は形式不正として解釈できないことを確かめる。 不完全な文字列を誤った年月として集計しないためである。
+       *
+       * @given 文字列が "2023年4月15"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 日の単位が欠けた表記の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月15")).isEmpty();
+      }
+
+      /**
+       * 現在は開始年月の通常の parse では解釈できないことを確かめる。 現在は終了年月に限って実行当月として扱う仕様であるためである。
+       *
+       * @given 文字列が "現在"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 現在という文字列の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("現在")).isEmpty();
+      }
     }
 
     @Nested
@@ -95,6 +160,68 @@ class JapaneseYearMonthTest {
       void 月が先頭に0を付けた1桁の場合_その月として解釈した年月を返す() {
         assertThat(JapaneseYearMonth.parse("2023年01月").map(JapaneseYearMonth::toJapaneseFormat))
             .contains("2023年1月");
+      }
+
+      /**
+       * 月と日の両方に先頭0を付けた年月日を、日を切り捨てて解釈することを確かめる。 月日の先頭0付き表記でも案件を落とさないためである。
+       *
+       * @given 文字列が "2023年04月01日"
+       * @when parse を実行する
+       * @then 表記が "2023年4月" の年月を返す
+       */
+      @Test
+      void 月日ともに先頭0付きの1日の場合_日を切り捨てた年月を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年04月01日").map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2023年4月");
+      }
+
+      /**
+       * 日が上限の31日の年月日を、日を切り捨てて解釈することを確かめる。 1日から31日までの上限境界である31日を受け入れるためである。
+       *
+       * @given 文字列が "2023年4月31日"
+       * @when parse を実行する
+       * @then 表記が "2023年4月" の年月を返す
+       */
+      @Test
+      void 日が31日の場合_日を切り捨てた年月を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月31日").map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2023年4月");
+      }
+
+      /**
+       * 日が0日の年月日は解釈できないことを確かめる。 存在しない0日を形式不正として弾くためである。
+       *
+       * @given 文字列が "2023年4月0日"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 日が0日の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月0日")).isEmpty();
+      }
+
+      /**
+       * 日が00日の年月日は解釈できないことを確かめる。 先頭0付きで0日になる不正表記を弾くためである。
+       *
+       * @given 文字列が "2023年4月00日"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 日が00日の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月00日")).isEmpty();
+      }
+
+      /**
+       * 日が32日の年月日は解釈できないことを確かめる。 31日を超える不正な日付を弾くためである。
+       *
+       * @given 文字列が "2023年4月32日"
+       * @when parse を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 日が32日の場合_空を返す() {
+        assertThat(JapaneseYearMonth.parse("2023年4月32日")).isEmpty();
       }
 
       /**
@@ -132,6 +259,138 @@ class JapaneseYearMonthTest {
       @Test
       void 月が0の場合_空を返す() {
         assertThat(JapaneseYearMonth.parse("2023年0月")).isEmpty();
+      }
+    }
+  }
+
+  @Nested
+  class parseEnd {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 終了年月が現在の場合に、時計が示す実行当月を返すことを確かめる。 参画中の案件の終了年月を当月として集計するためである。
+       *
+       * @given 文字列が "現在" で、時計が 2026年11月22日
+       * @when parseEnd を実行する
+       * @then 表記が "2026年11月" の年月を返す
+       */
+      @Test
+      void 現在の場合_時計の実行当月を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(JapaneseYearMonth.parseEnd("現在", clock).map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2026年11月");
+      }
+
+      /**
+       * 終了年月が日付き年月の文字列の場合に、日を切り捨てて返すことを確かめる。 現在以外の終了年月は通常の年月解釈に従うためである。
+       *
+       * @given 文字列が "2023年4月15日" で、時計が 2026年11月22日
+       * @when parseEnd を実行する
+       * @then 表記が "2023年4月" の年月を返す
+       */
+      @Test
+      void 日付き年月の文字列の場合_日を切り捨てた年月を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(
+                JapaneseYearMonth.parseEnd("2023年4月15日", clock)
+                    .map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2023年4月");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 終了年月が null の場合に空を返すことを確かめる。 終了年月が未設定の案件を集計から除外するためである。
+       *
+       * @given 文字列が null で、時計が 2026年11月22日
+       * @when parseEnd を実行する
+       * @then 空を返す
+       */
+      @Test
+      void nullの場合_空を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(JapaneseYearMonth.parseEnd(null, clock)).isEmpty();
+      }
+
+      /**
+       * 終了年月が不正な形式の場合に空を返すことを確かめる。 解釈できない終了年月を集計から除外するためである。
+       *
+       * @given 文字列が "2023年13月" で、時計が 2026年11月22日
+       * @when parseEnd を実行する
+       * @then 空を返す
+       */
+      @Test
+      void 不正形式の場合_空を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(JapaneseYearMonth.parseEnd("2023年13月", clock)).isEmpty();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 前後に空白がある現在も実行当月として解釈することを確かめる。 AIの出力や表の空白によって進行中案件が除外されないようにするためである。
+       *
+       * @given 文字列が " 現在 " で、時計が 2026年11月22日
+       * @when parseEnd を実行する
+       * @then 表記が "2026年11月" の年月を返す
+       */
+      @Test
+      void 前後に空白がある現在の場合_空白を除いて実行当月を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(
+                JapaneseYearMonth.parseEnd(" 現在 ", clock).map(JapaneseYearMonth::toJapaneseFormat))
+            .contains("2026年11月");
+      }
+    }
+  }
+
+  @Nested
+  class now {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 時計が示す Asia/Tokyo の当月を返すことを確かめる。 現在をその月の年月として扱う基準にするためである。
+       *
+       * @given 時計が 2026年11月22日 の Asia/Tokyo
+       * @when now を実行する
+       * @then 表記が "2026年11月" の年月を返す
+       */
+      @Test
+      void AsiaTokyoの時計の場合_当月を返す() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-22T01:00:00Z"), ZoneId.of("Asia/Tokyo"));
+
+        assertThat(JapaneseYearMonth.now(clock).toJapaneseFormat()).isEqualTo("2026年11月");
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * UTC の時計が渡されても Asia/Tokyo 基準の当月を返すことを確かめる。 UTC では11月末でも日本標準時では12月1日となる境界で月がずれないようにするためである。
+       *
+       * @given 時計が UTC の 2026-11-30T15:00:00Z
+       * @when now を実行する
+       * @then 表記が "2026年12月" の年月を返す
+       */
+      @Test
+      void UTCの月末深夜の時計の場合_AsiaTokyo基準の翌月を返す() {
+        Clock utcClock = Clock.fixed(Instant.parse("2026-11-30T15:00:00Z"), ZoneId.of("UTC"));
+
+        assertThat(JapaneseYearMonth.now(utcClock).toJapaneseFormat()).isEqualTo("2026年12月");
       }
     }
   }
