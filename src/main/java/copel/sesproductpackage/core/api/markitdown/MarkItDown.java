@@ -162,6 +162,34 @@ public final class MarkItDown {
 
     private ErrorDetail error;
 
+    /**
+     * 利用可能な（空や空白でない）Markdown 本文が返却されているかを判定します.
+     *
+     * @return 成功かつ非空の Markdown を持つ場合 true
+     */
+    public boolean hasUsableMarkdown() {
+      return this.success && this.markdown != null && !this.markdown.isBlank();
+    }
+
+    /**
+     * 利用可能な本文が得られなかった理由を返します.
+     *
+     * <p>正常応答で本文のみ空の場合は「抽出されたテキストが空でした」を返し、失敗応答時はエラーメッセージを返す。 エラー詳細が無い場合は「不明なエラー」を返す。
+     *
+     * @return 失敗または空応答の理由メッセージ
+     */
+    public String failureReason() {
+      if (this.success) {
+        return "抽出されたテキストが空でした";
+      }
+      if (this.error != null
+          && this.error.getMessage() != null
+          && !this.error.getMessage().isBlank()) {
+        return this.error.getMessage();
+      }
+      return "不明なエラー";
+    }
+
     /** {@code success == false} のときに設定されるエラー内容。 */
     @Data
     @Builder

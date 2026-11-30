@@ -5,10 +5,15 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.genai.Client;
 import com.google.genai.Models;
+import com.google.genai.errors.ApiException;
 import com.google.genai.types.ContentEmbedding;
 import com.google.genai.types.EmbedContentResponse;
+import com.google.genai.types.FinishReason;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
+import com.google.genai.types.HttpOptions;
+import com.google.genai.types.HttpRetryOptions;
+import com.google.genai.types.ThinkingConfig;
 import copel.sesproductpackage.core.api.gpt.decision.ChoiceAnswer;
 import copel.sesproductpackage.core.api.gpt.decision.ChoiceQuestion;
 import copel.sesproductpackage.core.api.gpt.decision.DecisionAnswer;
@@ -18,6 +23,7 @@ import copel.sesproductpackage.core.api.gpt.decision.DecisionResult;
 import copel.sesproductpackage.core.api.gpt.decision.NoulAnswer;
 import copel.sesproductpackage.core.api.gpt.decision.NoulQuestion;
 import copel.sesproductpackage.core.api.gpt.schema.SchemaGenerator;
+import copel.sesproductpackage.core.api.gpt.schema.entity.FallbackRetryableSchema;
 import copel.sesproductpackage.core.database.SES_AI_API_USAGE_HISTORY;
 import copel.sesproductpackage.core.util.ObjectMapperFactory;
 import copel.sesproductpackage.core.util.Properties;
@@ -64,8 +70,28 @@ public class Gemini implements Transformer {
     Models create(String apiKey);
   }
 
+  /** Google GenAI SDK のリクエストタイムアウト（ミリ秒）。25 秒で打ち切る。 */
+  public static final int SDK_TIMEOUT_MILLIS = 25_000;
+
+  /** Google GenAI SDK のリトライ試行回数（1 = SDK 内部再試行なし。429/503 は ApiRetryHelper で再試行する）。 */
+  public static final int SDK_RETRY_ATTEMPTS = 1;
+
+  /** Google GenAI SDK の Client に適用する HTTP 設定（25 秒タイムアウト・SDK 内部再試行なし）。 */
+  public static final HttpOptions SDK_HTTP_OPTIONS =
+      HttpOptions.builder()
+          .timeout(SDK_TIMEOUT_MILLIS)
+          .retryOptions(HttpRetryOptions.builder().attempts(SDK_RETRY_ATTEMPTS).build())
+          .build();
+
+  /** スキルシート構造化抽出などで使用する既定の出力トークン数上限。 */
+  public static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+
+  /** フォールバック再試行時の思考トークン予算（0 = 思考トークンを抑制して課金・遅延を抑える）。 */
+  public static final int FALLBACK_THINKING_BUDGET = 0;
+
   /** Models を作る関数（既定は本来の SDK）。テストでのみ差し替える。 */
-  static ModelsFactory modelsFactory = apiKey -> Client.builder().apiKey(apiKey).build().models;
+  static ModelsFactory modelsFactory =
+      apiKey -> Client.builder().apiKey(apiKey).httpOptions(SDK_HTTP_OPTIONS).build().models;
 
   /**
    * 判定 API への HTTP 接続を開く関数（既定は URL から開く）.
@@ -117,6 +143,9 @@ public class Gemini implements Transformer {
   /** 生成APIのデフォルトGPTモデル名. */
   private static final String COMPLETION_MODEL_DEFAULT =
       GeminiModel.GEMINI_2_5_FLASH_LITE.getModelName();
+
+  /** 構造化抽出の MAX_TOKENS 切断または抽出失敗時に使用するフォールバックモデル名. */
+  private static final String FALLBACK_MODEL_DEFAULT = GeminiModel.GEMINI_2_5_FLASH.getModelName();
 
   /** エンベディングAPIのデフォルトモデル名. */
   private static final String EMBEDDING_MODEL_DEFAULT =
@@ -174,7 +203,8 @@ public class Gemini implements Transformer {
 
     try {
       Models models = modelsFactory.create(this.apiKey);
-      EmbedContentResponse response = models.embedContent(this.embeddingModel, inputString, null);
+      EmbedContentResponse response =
+          executeSdkCall(() -> models.embedContent(this.embeddingModel, inputString, null));
 
       Optional<List<ContentEmbedding>> embeddingsOpt = response.embeddings();
       if (embeddingsOpt.isPresent()) {
@@ -213,7 +243,8 @@ public class Gemini implements Transformer {
 
     try {
       Models models = modelsFactory.create(this.apiKey);
-      GenerateContentResponse response = models.generateContent(this.completionModel, prompt, null);
+      GenerateContentResponse response =
+          executeSdkCall(() -> models.generateContent(this.completionModel, prompt, null));
 
       if (response != null) {
         String resultText = response.text();
@@ -242,7 +273,7 @@ public class Gemini implements Transformer {
   @Override
   public <T> T generate(final String prompt, final Class<T> responseType)
       throws IOException, RuntimeException {
-    return generateStructured(prompt, responseType, null);
+    return generateStructured(this.completionModel, prompt, responseType, null, null, null);
   }
 
   /**
@@ -261,24 +292,114 @@ public class Gemini implements Transformer {
    */
   public <T> T generate(final String prompt, final Class<T> responseType, final float temperature)
       throws IOException, RuntimeException {
-    return generateStructured(prompt, responseType, temperature);
+    return generateStructured(this.completionModel, prompt, responseType, temperature, null, null);
   }
 
   /**
-   * LLM APIに対して構造化出力を生成させ、応答を指定の型に読み込みます.
-   *
-   * <p>温度は指定された場合だけ要求に含める。指定しない場合は要求から温度を外し、SDK の既定値をそのまま使う。
+   * スキルシート構造化抽出向けに、出力上限（8192 トークン）と温度を指定して構造化出力を生成し、MAX_TOKENS 切断または抽出失敗時に {@code
+   * gemini-2.5-flash}（{@code thinkingBudget = 0}）で 1 回再試行します.
    *
    * @param <T> 応答型
+   * @param prompt LLM API に送信するプロンプト
+   * @param responseType 応答型を指定する {@code Class<T>}
+   * @param temperature 温度（0で出力のばらつきを最小にする）
+   * @return プロンプトに対する応答を responseType 型のインスタンスとして返します
+   * @throws IOException ファイル I/O エラーが発生した場合
+   * @throws RuntimeException 初回およびフォールバック再試行の両方が失敗した場合
+   */
+  public <T> T generateWithFallback(
+      final String prompt, final Class<T> responseType, final float temperature)
+      throws IOException, RuntimeException {
+    return generateWithFallback(prompt, responseType, temperature, DEFAULT_MAX_OUTPUT_TOKENS);
+  }
+
+  /**
+   * 出力上限と温度を指定して構造化出力を生成し、MAX_TOKENS 切断・抽出失敗・{@link FallbackRetryableSchema} による全件除外空振り時に {@code
+   * gemini-2.5-flash}（{@code thinkingBudget = 0}）で 1 回再試行します.
+   *
+   * <p>プロンプト空や型 null などの不正引数は初回呼び出し前に即座に拒否し、フォールバックは行わない。 初回（{@link #completionModel}）が {@link
+   * FinishReason.Known#MAX_TOKENS} で切断された場合、応答空・JSON 解析失敗・タイムアウト等の抽出失敗が起きた場合、または応答が {@link
+   * FallbackRetryableSchema#shouldRetryExtraction()} で再試行対象と判定された場合は WARN ログを出して 1 回だけ再試行する。
+   * ログ出力および API 使用履歴記録には、実際に成功したモデルの名前を反映する。
+   *
+   * @param <T> 応答型
+   * @param prompt LLM API に送信するプロンプト
+   * @param responseType 応答型を指定する {@code Class<T>}
+   * @param temperature 温度（0で出力のばらつきを最小にする）
+   * @param maxOutputTokens 出力トークン数の上限（1以上）
+   * @return プロンプトに対する応答を responseType 型のインスタンスとして返します
+   * @throws IOException ファイル I/O エラーが発生した場合
+   * @throws RuntimeException 初回およびフォールバック再試行の両方が失敗した場合
+   */
+  public <T> T generateWithFallback(
+      final String prompt,
+      final Class<T> responseType,
+      final float temperature,
+      final int maxOutputTokens)
+      throws IOException, RuntimeException {
+    if (prompt == null || prompt.isBlank()) {
+      throw new RuntimeException("Prompt must not be blank");
+    }
+    if (responseType == null) {
+      throw new RuntimeException("Response type must not be null");
+    }
+    if (maxOutputTokens <= 0) {
+      throw new IllegalArgumentException("maxOutputTokens must be positive");
+    }
+
+    String retryReason;
+    try {
+      T result =
+          generateStructured(
+              this.completionModel, prompt, responseType, temperature, maxOutputTokens, null);
+      if (!(result instanceof FallbackRetryableSchema retryable
+          && retryable.shouldRetryExtraction())) {
+        return result;
+      }
+      retryReason = "抽出された項目がすべて除外され有効な結果が得られませんでした";
+    } catch (RuntimeException e) {
+      retryReason = e.getMessage();
+    }
+    log.warn(
+        "【Gemini API (Structured)】初回抽出に失敗したためフォールバックモデルで再試行します。"
+            + "初回モデル: {}, 再試行モデル: {}, 型: {}, 理由: {}",
+        this.completionModel,
+        FALLBACK_MODEL_DEFAULT,
+        responseType.getSimpleName(),
+        retryReason);
+    return generateStructured(
+        FALLBACK_MODEL_DEFAULT,
+        prompt,
+        responseType,
+        temperature,
+        maxOutputTokens,
+        FALLBACK_THINKING_BUDGET);
+  }
+
+  /**
+   * LLM APIに対してモデル・生成パラメータを指定して構造化出力を生成させ、応答を指定の型に読み込みます.
+   *
+   * <p>温度・出力上限・思考バジェットは指定された場合だけ要求に含める。応答が {@link FinishReason.Known#MAX_TOKENS}
+   * で切断された場合は不完全なJSONの採用を防ぐため例外を送出する。
+   *
+   * @param <T> 応答型
+   * @param model 使用するモデル名
    * @param prompt LLM APIに送信するプロンプト
    * @param responseType 応答型を指定する {@code Class<T>}
    * @param temperature 温度。null の場合は要求に含めない
+   * @param maxOutputTokens 出力トークン数の上限。null の場合は要求に含めない
+   * @param thinkingBudget 思考トークンの予算。null の場合は要求に含めない
    * @return プロンプトに対する応答をresponseType型のインスタンスとして返します
    * @throws IOException ファイルI/Oエラーが発生した場合
-   * @throws RuntimeException APIエラー、スキーマ不正、マッピングエラーが発生した場合
+   * @throws RuntimeException APIエラー、スキーマ不正、MAX_TOKENS切断、マッピングエラーが発生した場合
    */
-  private <T> T generateStructured(
-      final String prompt, final Class<T> responseType, final Float temperature)
+  public <T> T generateStructured(
+      final String model,
+      final String prompt,
+      final Class<T> responseType,
+      final Float temperature,
+      final Integer maxOutputTokens,
+      final Integer thinkingBudget)
       throws IOException, RuntimeException {
     if (prompt == null || prompt.isBlank()) {
       throw new RuntimeException("Prompt must not be blank");
@@ -298,13 +419,25 @@ public class Gemini implements Transformer {
       if (temperature != null) {
         configBuilder = configBuilder.temperature(temperature);
       }
+      if (maxOutputTokens != null) {
+        configBuilder = configBuilder.maxOutputTokens(maxOutputTokens);
+      }
+      if (thinkingBudget != null) {
+        configBuilder =
+            configBuilder.thinkingConfig(
+                ThinkingConfig.builder().thinkingBudget(thinkingBudget).build());
+      }
       GenerateContentConfig config = configBuilder.build();
 
       Models models = modelsFactory.create(this.apiKey);
       GenerateContentResponse response =
-          models.generateContent(this.completionModel, prompt, config);
+          executeSdkCall(() -> models.generateContent(model, prompt, config));
 
       if (response != null) {
+        FinishReason finishReason = response.finishReason();
+        if (finishReason != null && finishReason.knownEnum() == FinishReason.Known.MAX_TOKENS) {
+          throw new RuntimeException("API response truncated due to MAX_TOKENS");
+        }
         String resultJson = response.text();
         if (resultJson == null || resultJson.isBlank()) {
           throw new RuntimeException("API returned empty response");
@@ -313,16 +446,13 @@ public class Gemini implements Transformer {
         final T result = ObjectMapperFactory.OBJECT_MAPPER.readValue(resultJson, responseType);
 
         recordApiUsage(
-            this.completionModel,
-            prompt.length(),
-            resultJson.length(),
-            SES_AI_API_USAGE_HISTORY.ApiType.Generate);
+            model, prompt.length(), resultJson.length(), SES_AI_API_USAGE_HISTORY.ApiType.Generate);
 
         String callerInfo = callerInfo();
         log.info(
             "【Gemini API (Structured)】呼び出し元: {}, モデル: {}, 型: {}, 入力: {} 文字, 出力: {} 文字",
             callerInfo,
-            this.completionModel,
+            model,
             responseType.getSimpleName(),
             prompt.length(),
             resultJson.length());
@@ -337,6 +467,31 @@ public class Gemini implements Transformer {
     } catch (Exception e) {
       throw new RuntimeException("Structured Generate API Error: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Google GenAI SDK の呼び出しを、HTTP 429・503 に限って {@link ApiRetryHelper} で再試行しながら実行します.
+   *
+   * <p>SDK 本体のリトライは {@link #SDK_RETRY_ATTEMPTS} により無効化しているため、レート制限や一時的過負荷の再試行はこのメソッドに一元化する。 429・503
+   * 以外の {@link ApiException} や他の例外は再試行せずそのまま送出する。
+   *
+   * @param <T> 応答の型
+   * @param call 実行する SDK 呼び出し
+   * @return SDK の応答
+   */
+  public <T> T executeSdkCall(final ApiRetryHelper.RetryableCall<T> call) {
+    return ApiRetryHelper.executeWithRetry(
+        () -> {
+          try {
+            return call.call();
+          } catch (ApiException e) {
+            if (e.code() == 429 || e.code() == 503) {
+              throw new ApiRetryHelper.HttpStatusException(
+                  e.code(), "【Gemini API】HTTP " + e.code() + " エラー: " + e.getMessage());
+            }
+            throw e;
+          }
+        });
   }
 
   /**
@@ -426,7 +581,7 @@ public class Gemini implements Transformer {
    *
    * @return 「クラス名.メソッド名」の形式の文字列
    */
-  private static String callerInfo() {
+  public static String callerInfo() {
     StackTraceElement caller = Thread.currentThread().getStackTrace()[3];
     String className = caller.getClassName();
     return className.substring(className.lastIndexOf('.') + 1) + "." + caller.getMethodName();
@@ -442,7 +597,7 @@ public class Gemini implements Transformer {
    * @param outputCount 出力文字数
    * @param apiType API種別
    */
-  private void recordApiUsage(
+  public void recordApiUsage(
       final String model,
       final int inputCount,
       final int outputCount,
