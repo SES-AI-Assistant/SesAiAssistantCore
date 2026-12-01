@@ -2,6 +2,7 @@ package copel.sesproductpackage.core.unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Set;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -172,6 +173,238 @@ class TextLineTest {
       @Test
       void 表の行でない場合_falseを返す() {
         assertThat(new TextLine("--- ---").isTableSeparator()).isFalse();
+      }
+    }
+  }
+
+  @Nested
+  class isTableRow {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 先頭に縦線がある行を表の行として判定することを確かめる。 連続する Markdown 表ブロックを本文から切り出すためである。
+       *
+       * @given 行が "| 名前 | 内容 |"
+       * @when isTableRow を実行する
+       * @then true を返す
+       */
+      @Test
+      void 縦線で始まる行の場合_trueを返す() {
+        assertThat(new TextLine("| 名前 | 内容 |").isTableRow()).isTrue();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 先頭に空白があり縦線から始まる行も表の行として判定することを確かめる。 インデントされた Markdown 表も圧縮対象として扱うためである。
+       *
+       * @given 行が " | 名前 |"
+       * @when isTableRow を実行する
+       * @then true を返す
+       */
+      @Test
+      void 空白の後に縦線で始まる行の場合_trueを返す() {
+        assertThat(new TextLine("  | 名前 |").isTableRow()).isTrue();
+      }
+
+      /**
+       * 縦線で始まらない行は表の行として判定しないことを確かめる。 本文中の区切り文字を含む通常文を誤って表とみなさないためである。
+       *
+       * @given 行が "本文 | 注記"
+       * @when isTableRow を実行する
+       * @then false を返す
+       */
+      @Test
+      void 縦線で始まらない行の場合_falseを返す() {
+        assertThat(new TextLine("本文 | 注記").isTableRow()).isFalse();
+      }
+    }
+  }
+
+  @Nested
+  class tableCells {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 両端に縦線がある表の行から前後の空白を除いたセル一覧を返すことを確かめる。 列ごとの空セル判定と正規化の基準とするためである。
+       *
+       * @given 行が "| 名前 | 内容 |"
+       * @when tableCells を実行する
+       * @then 要素が "名前" と "内容" のセル一覧を返す
+       */
+      @Test
+      void 両端に縦線がある表の行の場合_セル一覧を返す() {
+        assertThat(new TextLine("| 名前 | 内容 |").tableCells()).containsExactly("名前", "内容");
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 末尾に縦線が欠けた表の行でもセル一覧を返すことを確かめる。 変換結果の形式ゆれがあっても列を抽出するためである。
+       *
+       * @given 行が "| 名前 | 内容"
+       * @when tableCells を実行する
+       * @then 要素が "名前" と "内容" のセル一覧を返す
+       */
+      @Test
+      void 末尾に縦線がない表の行の場合_セル一覧を返す() {
+        assertThat(new TextLine("| 名前 | 内容").tableCells()).containsExactly("名前", "内容");
+      }
+
+      /**
+       * 表の行でない場合は空リストを返すことを確かめる。 通常行をセル分割して誤変換しないためである。
+       *
+       * @given 行が "本文"
+       * @when tableCells を実行する
+       * @then 空リストを返す
+       */
+      @Test
+      void 表の行でない場合_空リストを返す() {
+        assertThat(new TextLine("本文").tableCells()).isEmpty();
+      }
+    }
+  }
+
+  @Nested
+  class normalizeTableCells {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * ヘッダー行の Unnamed と NaN セルを空欄に正規化することを確かめる。 自動付与された列名と欠損表記を空セルとして統一するためである。
+       *
+       * @given 行が "| Unnamed: 0 | 氏名 | Unnamed: 12 | NaN |"
+       * @when isHeader を true にして normalizeTableCells を実行する
+       * @then "| | 氏名 | | |" を返す
+       */
+      @Test
+      void ヘッダー行にUnnamedとNaNがある場合_空欄へ正規化した行を返す() {
+        TextLine normalized =
+            new TextLine("| Unnamed: 0 | 氏名 | Unnamed: 12 | NaN |").normalizeTableCells(true);
+
+        assertThat(normalized.text()).isEqualTo("|  | 氏名 |  |  |");
+      }
+
+      /**
+       * データ行では NaN のみを空欄へ正規化し、Unnamed: 0 は残すことを確かめる。 データセルに出現した実テキストを誤って消さないためである。
+       *
+       * @given 行が "| NaN | 山田 | Unnamed: 0 |"
+       * @when isHeader を false にして normalizeTableCells を実行する
+       * @then "| | 山田 | Unnamed: 0 |" を返す
+       */
+      @Test
+      void データ行にNaNとUnnamedがある場合_NaNだけを空欄へ正規化した行を返す() {
+        TextLine normalized = new TextLine("| NaN | 山田 | Unnamed: 0 |").normalizeTableCells(false);
+
+        assertThat(normalized.text()).isEqualTo("|  | 山田 | Unnamed: 0 |");
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * ヘッダー行であっても非負整数でない Unnamed 表記は正規化しないことを確かめる。 仕様外の文字列を誤って空欄に置換しないためである。
+       *
+       * @given 行が "| Unnamed: abc | Unnamed: -1 |"
+       * @when isHeader を true にして normalizeTableCells を実行する
+       * @then 元のインスタンスを返す
+       */
+      @Test
+      void ヘッダー行で非負整数でないUnnamedの場合_元のインスタンスを返す() {
+        TextLine line = new TextLine("| Unnamed: abc | Unnamed: -1 |");
+
+        assertThat(line.normalizeTableCells(true)).isSameAs(line);
+      }
+
+      /**
+       * 区切り行や表以外の行は正規化せず元のインスタンスを返すことを確かめる。 表の区切り記号や通常本文を壊さないためである。
+       *
+       * @given 区切り行 "| --- | --- |" と非表行 "NaN Unnamed: 0"
+       * @when isHeader を true にして normalizeTableCells を実行する
+       * @then どちらも元のインスタンスを返す
+       */
+      @Test
+      void 区切り行または非表行の場合_元のインスタンスを返す() {
+        TextLine separator = new TextLine("| --- | --- |");
+        TextLine plain = new TextLine("NaN Unnamed: 0");
+
+        assertThat(separator.normalizeTableCells(true)).isSameAs(separator);
+        assertThat(plain.normalizeTableCells(true)).isSameAs(plain);
+      }
+    }
+  }
+
+  @Nested
+  class withoutColumns {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 指定した列番号を除いた行を返すことを確かめる。 全行が空の列を表から圧縮除去するためである。
+       *
+       * @given 行が "| 項目 | | 内容 |"、除去対象が列 1
+       * @when withoutColumns を実行する
+       * @then "| 項目 | 内容 |" を返す
+       */
+      @Test
+      void 空列が指定された場合_その列を除いた行を返す() {
+        assertThat(new TextLine("| 項目 |  | 内容 |").withoutColumns(Set.of(1)).map(TextLine::text))
+            .contains("| 項目 | 内容 |");
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 除去対象が空集合の場合は元の行を返すことを確かめる。 不要な再生成を避けて元の行を保つためである。
+       *
+       * @given 行が "| 項目 | 内容 |"、除去対象が空集合
+       * @when withoutColumns を実行する
+       * @then 元の行を含む Optional を返す
+       */
+      @Test
+      void 除去対象が空の場合_元の行を含むOptionalを返す() {
+        TextLine line = new TextLine("| 項目 | 内容 |");
+
+        assertThat(line.withoutColumns(Set.of())).containsSame(line);
+      }
+
+      /**
+       * すべての列が除去対象の場合は空の Optional を返すことを確かめる。 空の行だけが残らないように取り除くためである。
+       *
+       * @given 行が "| | |"、除去対象が列 0 と列 1
+       * @when withoutColumns を実行する
+       * @then 空の Optional を返す
+       */
+      @Test
+      void すべての列が除去された場合_空を返す() {
+        assertThat(new TextLine("|  |  |").withoutColumns(Set.of(0, 1))).isEmpty();
+      }
+
+      /**
+       * 表の行でない場合は元の行を返すことを確かめる。 表以外の本文に列除去が影響しないようにするためである。
+       *
+       * @given 行が "本文"、除去対象が列 0
+       * @when withoutColumns を実行する
+       * @then 元の行を含む Optional を返す
+       */
+      @Test
+      void 表の行でない場合_元の行を含むOptionalを返す() {
+        TextLine line = new TextLine("本文");
+
+        assertThat(line.withoutColumns(Set.of(0))).containsSame(line);
       }
     }
   }

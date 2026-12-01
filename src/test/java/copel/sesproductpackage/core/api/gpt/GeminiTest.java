@@ -14,18 +14,24 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.google.genai.Client;
 import com.google.genai.Models;
+import com.google.genai.errors.ApiException;
 import com.google.genai.types.ContentEmbedding;
 import com.google.genai.types.EmbedContentResponse;
+import com.google.genai.types.FinishReason;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
+import com.google.genai.types.ThinkingConfig;
 import copel.sesproductpackage.core.api.gpt.decision.ChoiceQuestion;
 import copel.sesproductpackage.core.api.gpt.decision.DecisionBlockedException;
 import copel.sesproductpackage.core.api.gpt.decision.DecisionResult;
 import copel.sesproductpackage.core.api.gpt.decision.NoulQuestion;
+import copel.sesproductpackage.core.api.gpt.schema.entity.SkillsheetInfoSchema;
 import copel.sesproductpackage.core.database.base.DynamoDbClientFactory;
 import copel.sesproductpackage.core.util.Properties;
 import java.io.ByteArrayInputStream;
@@ -144,6 +150,36 @@ class GeminiTest {
         Gemini.modelsFactory = originalModelsFactory;
 
         assertThat(Gemini.modelsFactory.create("key")).isNotNull();
+        assertThat(Gemini.SDK_HTTP_OPTIONS.timeout()).contains(25_000);
+        assertThat(Gemini.SDK_HTTP_OPTIONS.retryOptions().orElseThrow().attempts()).contains(1);
+      }
+
+      /**
+       * 既定の生成関数が Client.Builder に 25秒タイムアウトと再試行なしの HttpOptions を設定することを確かめる。
+       * 本番呼び出しでの長時間ハングと多重リトライを防ぐためである。
+       *
+       * @given Client の builder をモックし、既定の生成関数を復元している
+       * @when APIキー "key" で既定の生成関数を呼び出す
+       * @then timeout が 25000 で試行回数 1 の SDK_HTTP_OPTIONS を設定したクライアントを返す
+       */
+      @Test
+      void 既定の生成関数を使う場合_タイムアウトと再試行設定済みのクライアントを返す() {
+        Gemini.modelsFactory = originalModelsFactory;
+        Client.Builder builder = mock(Client.Builder.class);
+        Client client = mock(Client.class);
+        when(builder.apiKey("key")).thenReturn(builder);
+        when(builder.httpOptions(Gemini.SDK_HTTP_OPTIONS)).thenReturn(builder);
+        when(builder.build()).thenReturn(client);
+
+        try (MockedStatic<Client> clientStatic = mockStatic(Client.class)) {
+          clientStatic.when(Client::builder).thenReturn(builder);
+
+          Gemini.modelsFactory.create("key");
+
+          verify(builder).apiKey("key");
+          verify(builder).httpOptions(Gemini.SDK_HTTP_OPTIONS);
+          verify(builder).build();
+        }
       }
     }
   }
@@ -764,6 +800,445 @@ class GeminiTest {
         verify(models).generateContent(anyString(), anyString(), captor.capture());
         assertThat(captor.getValue().temperature()).contains(0f);
         assertThat(person.name).isEqualTo("田中");
+      }
+    }
+  }
+
+  @Nested
+  class generateWithFallback_String_Class_float {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 初回モデルが STOP で成功した場合、再試行せず 8192 トークン上限で結果を返し、初回モデル名を記録することを確かめる。
+       * 通常成功時に不要な上位モデル呼び出しを避けるためである。
+       *
+       * @given 初回モデルが FinishReason.STOP かつ有効な JSON を返す
+       * @when generateWithFallback を temperature 0.0f で呼び出す
+       * @then 1回のみ呼び出して結果を返し、記録モデルとログに gemini-2.5-flash-lite を残す
+       */
+      @Test
+      void 初回がSTOPで成功する場合_初回モデル名で結果を返す() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(textWithFinishReason("{\"name\":\"田中\",\"age\":30}", FinishReason.Known.STOP))
+            .when(models)
+            .generateContent(anyString(), anyString(), any());
+        useClient(models);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(Gemini.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          Person person = new Gemini("key").generateWithFallback("質問", Person.class, 0f);
+
+          assertThat(person.name).isEqualTo("田中");
+          assertThat(person.age).isEqualTo(30);
+        } finally {
+          logger.detachAppender(appender);
+          appender.stop();
+        }
+
+        ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<GenerateContentConfig> configCaptor =
+            ArgumentCaptor.forClass(GenerateContentConfig.class);
+        verify(models, times(1))
+            .generateContent(modelCaptor.capture(), eq("質問"), configCaptor.capture());
+        assertThat(modelCaptor.getValue()).isEqualTo("gemini-2.5-flash-lite");
+        assertThat(configCaptor.getValue().maxOutputTokens()).contains(8192);
+        assertThat(configCaptor.getValue().temperature()).contains(0f);
+        assertThat(configCaptor.getValue().thinkingConfig()).isEmpty();
+        assertThat(recordedModel()).isEqualTo("gemini-2.5-flash-lite");
+        assertThat(appender.list)
+            .filteredOn(e -> e.getLevel() == Level.INFO)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("モデル: gemini-2.5-flash-lite"));
+      }
+
+      /**
+       * 初回が MAX_TOKENS で切断された場合、gemini-2.5-flash で1回再試行し、再試行モデル名を記録することを確かめる。
+       * 出力上限で切れたスキルシート抽出を思考無効の上位モデルで救済するためである。
+       *
+       * @given 初回が MAX_TOKENS、2回目が STOP の有効 JSON を返す
+       * @when generateWithFallback を呼び出す
+       * @then WARN ログを出力し、2回目に thinkingBudget 0 の gemini-2.5-flash で結果を返す
+       */
+      @Test
+      void 初回がMAX_TOKENS切断の場合_再試行して結果を返す() throws Exception {
+        GenerateContentResponse truncated =
+            textWithFinishReason("{\"name\":\"途中\"", FinishReason.Known.MAX_TOKENS);
+        GenerateContentResponse completed =
+            textWithFinishReason("{\"name\":\"佐藤\",\"age\":28}", FinishReason.Known.STOP);
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), any()))
+            .thenReturn(truncated, completed);
+        useClient(models);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(Gemini.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          Person person = new Gemini("key").generateWithFallback("質問", Person.class, 0f);
+
+          assertThat(person.name).isEqualTo("佐藤");
+          assertThat(person.age).isEqualTo(28);
+        } finally {
+          logger.detachAppender(appender);
+          appender.stop();
+        }
+
+        ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<GenerateContentConfig> configCaptor =
+            ArgumentCaptor.forClass(GenerateContentConfig.class);
+        verify(models, times(2))
+            .generateContent(modelCaptor.capture(), eq("質問"), configCaptor.capture());
+        assertThat(modelCaptor.getAllValues())
+            .containsExactly("gemini-2.5-flash-lite", "gemini-2.5-flash");
+        assertThat(configCaptor.getAllValues().get(1).maxOutputTokens()).contains(8192);
+        assertThat(configCaptor.getAllValues().get(1).temperature()).contains(0f);
+        assertThat(configCaptor.getAllValues().get(1).thinkingConfig())
+            .contains(ThinkingConfig.builder().thinkingBudget(0).build());
+        assertThat(recordedModel()).isEqualTo("gemini-2.5-flash");
+        assertThat(appender.list)
+            .filteredOn(e -> e.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("フォールバックモデルで再試行"));
+        assertThat(appender.list)
+            .filteredOn(e -> e.getLevel() == Level.INFO)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("モデル: gemini-2.5-flash"));
+      }
+
+      /**
+       * 初回が抽出失敗となった場合も、gemini-2.5-flash で1回再試行することを確かめる。 JSON 解析失敗時にもフォールバックで構造化抽出を回復するためである。
+       *
+       * @given 初回が不正な JSON、2回目が有効な JSON を返す
+       * @when generateWithFallback を呼び出す
+       * @then gemini-2.5-flash で1回再試行し、再試行モデル名を記録した結果を返す
+       */
+      @Test
+      void 初回が抽出失敗の場合_再試行して結果を返す() throws Exception {
+        GenerateContentResponse invalid = text("invalid json");
+        GenerateContentResponse valid = text("{\"name\":\"鈴木\",\"age\":35}");
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), any())).thenReturn(invalid, valid);
+        useClient(models);
+
+        Person person = new Gemini("key").generateWithFallback("質問", Person.class, 0f);
+
+        assertThat(person.name).isEqualTo("鈴木");
+        assertThat(person.age).isEqualTo(35);
+        ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
+        verify(models, times(2)).generateContent(modelCaptor.capture(), eq("質問"), any());
+        assertThat(modelCaptor.getAllValues())
+            .containsExactly("gemini-2.5-flash-lite", "gemini-2.5-flash");
+        assertThat(recordedModel()).isEqualTo("gemini-2.5-flash");
+      }
+
+      /**
+       * 案件が1件以上抽出されたにもかかわらず全件除外され要約が空の場合は、gemini-2.5-flash で1回再試行することを確かめる。 期間解釈不備からの自動回復を図るためである。
+       *
+       * @given 初回が期間不正の案件1件を返し、2回目が有効期間の案件1件を返す
+       * @when generateWithFallback を SkillsheetInfoSchema で呼び出す
+       * @then WARN ログを出力し、gemini-2.5-flash で再試行した要約付きの結果を返す
+       */
+      @Test
+      void 抽出案件が1件以上で全件除外された場合_再試行して結果を返す() throws Exception {
+        GenerateContentResponse allExcluded =
+            text(
+                "{\"project_experiences\":[{\"start_month\":\"2025年\",\"end_month\":\"2026年3月\","
+                    + "\"perspective\":\"基幹開発\",\"skills\":[\"Java\"]}]}");
+        GenerateContentResponse valid =
+            text(
+                "{\"project_experiences\":[{\"start_month\":\"2025年4月\",\"end_month\":\"2026年3月\","
+                    + "\"perspective\":\"基幹開発\",\"skills\":[\"Java\"]}]}");
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), any()))
+            .thenReturn(allExcluded, valid);
+        useClient(models);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(Gemini.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        SkillsheetInfoSchema schema;
+        try {
+          schema = new Gemini("key").generateWithFallback("質問", SkillsheetInfoSchema.class, 0f);
+        } finally {
+          logger.detachAppender(appender);
+          appender.stop();
+        }
+
+        assertThat(schema.toSummaryText()).contains("・Java: 1年");
+        ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<GenerateContentConfig> configCaptor =
+            ArgumentCaptor.forClass(GenerateContentConfig.class);
+        verify(models, times(2))
+            .generateContent(modelCaptor.capture(), eq("質問"), configCaptor.capture());
+        assertThat(modelCaptor.getAllValues())
+            .containsExactly("gemini-2.5-flash-lite", "gemini-2.5-flash");
+        assertThat(configCaptor.getAllValues().get(1).thinkingConfig())
+            .contains(ThinkingConfig.builder().thinkingBudget(0).build());
+        assertThat(configCaptor.getAllValues().get(1).maxOutputTokens()).contains(8192);
+        assertThat(configCaptor.getAllValues().get(1).temperature()).contains(0f);
+        ArgumentCaptor<PutItemRequest> putCaptor = ArgumentCaptor.forClass(PutItemRequest.class);
+        verify(dynamoClient, times(2)).putItem(putCaptor.capture());
+        assertThat(putCaptor.getAllValues())
+            .extracting(req -> req.item().get("model").s())
+            .containsExactly("gemini-2.5-flash-lite", "gemini-2.5-flash");
+        assertThat(appender.list)
+            .filteredOn(e -> e.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(msg -> msg.contains("フォールバックモデルで再試行"));
+      }
+
+      /**
+       * もともとの抽出案件数が 0 件の場合は非スキルシートの応答とみなし、再試行せず結果を返すことを確かめる。 不要な上位モデル呼び出しを防ぐためである。
+       *
+       * @given 初回モデルが空配列の project_experiences を返す
+       * @when generateWithFallback を SkillsheetInfoSchema で呼び出す
+       * @then 1回のみ呼び出して空案件のスキーマを返す
+       */
+      @Test
+      void 抽出案件が0件の場合_再試行せず結果を返す() throws Exception {
+        GenerateContentResponse zeroProjects = text("{\"project_experiences\":[]}");
+        Models models = mock(Models.class);
+        doReturn(zeroProjects).when(models).generateContent(anyString(), anyString(), any());
+        useClient(models);
+
+        SkillsheetInfoSchema schema =
+            new Gemini("key").generateWithFallback("質問", SkillsheetInfoSchema.class, 0f);
+
+        assertThat(schema.getProjectExperiences()).isEmpty();
+        assertThat(schema.toSummaryText()).isEmpty();
+        ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
+        verify(models, times(1)).generateContent(modelCaptor.capture(), eq("質問"), any());
+        assertThat(modelCaptor.getValue()).isEqualTo("gemini-2.5-flash-lite");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 初回とフォールバック再試行の両方が失敗した場合、3回目は呼ばず例外を投げることを確かめる。 無限リトライと過剰課金を防ぐためである。
+       *
+       * @given 初回と2回目ともに MAX_TOKENS 切断が発生する
+       * @when generateWithFallback を呼び出す
+       * @then 合計2回呼び出した後に RuntimeException の例外を投げる
+       */
+      @Test
+      void 初回と再試行の両方が失敗する場合_2回で終了し例外を投げる() {
+        GenerateContentResponse truncated1 =
+            textWithFinishReason("{\"name\":\"a\"", FinishReason.Known.MAX_TOKENS);
+        GenerateContentResponse truncated2 =
+            textWithFinishReason("{\"name\":\"b\"", FinishReason.Known.MAX_TOKENS);
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), any()))
+            .thenReturn(truncated1, truncated2);
+        useClient(models);
+
+        assertThatThrownBy(() -> new Gemini("key").generateWithFallback("質問", Person.class, 0f))
+            .isInstanceOf(RuntimeException.class)
+            .hasMessageContaining("MAX_TOKENS");
+        verify(models, times(2)).generateContent(anyString(), anyString(), any());
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 初回と再試行の両方で全件除外となった場合は、2回目で打ち切り再試行結果を返すことを確かめる。 無限ループを防ぎ後続の空要約処理へ委ねるためである。
+       *
+       * @given 初回と2回目ともに期間不正の案件1件だけを返す
+       * @when generateWithFallback を SkillsheetInfoSchema で呼び出す
+       * @then 合計2回呼び出した後に空要約のスキーマを返す
+       */
+      @Test
+      void 初回と再試行の両方で全件除外された場合_2回で打ち切り結果を返す() throws Exception {
+        GenerateContentResponse invalid1 =
+            text(
+                "{\"project_experiences\":[{\"start_month\":\"2025年\",\"end_month\":\"2026年3月\","
+                    + "\"perspective\":\"初回\",\"skills\":[\"Java\"]}]}");
+        GenerateContentResponse invalid2 =
+            text(
+                "{\"project_experiences\":[{\"start_month\":\"2026年\",\"end_month\":\"2026年3月\","
+                    + "\"perspective\":\"再試行\",\"skills\":[\"Java\"]}]}");
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), any()))
+            .thenReturn(invalid1, invalid2);
+        useClient(models);
+
+        SkillsheetInfoSchema schema =
+            new Gemini("key").generateWithFallback("質問", SkillsheetInfoSchema.class, 0f);
+
+        assertThat(schema.toSummaryText()).isEmpty();
+        assertThat(schema.getProjectExperiences()).hasSize(1);
+        verify(models, times(2)).generateContent(anyString(), eq("質問"), any());
+      }
+
+      /**
+       * プロンプト空白や型 null の場合は、フォールバックせず即座に例外を投げることを確かめる。 不正入力で無駄な API 呼び出しを行わないためである。
+       *
+       * @given プロンプトが null か空白、または responseType が null
+       * @when generateWithFallback を呼び出す
+       * @then Models を呼ばず即座に例外を投げる
+       */
+      @Test
+      void 不正引数の場合_APIを呼ばず例外を投げる() {
+        Models models = mock(Models.class);
+        useClient(models);
+        Gemini gemini = new Gemini("key");
+
+        assertThatThrownBy(() -> gemini.generateWithFallback(null, Person.class, 0f))
+            .isInstanceOf(RuntimeException.class)
+            .hasMessage("Prompt must not be blank");
+        assertThatThrownBy(() -> gemini.generateWithFallback(" ", Person.class, 0f))
+            .isInstanceOf(RuntimeException.class)
+            .hasMessage("Prompt must not be blank");
+        assertThatThrownBy(() -> gemini.generateWithFallback("質問", null, 0f))
+            .isInstanceOf(RuntimeException.class)
+            .hasMessage("Response type must not be null");
+        verifyNoInteractions(models);
+      }
+    }
+  }
+
+  @Nested
+  class generateWithFallback_String_Class_float_int {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * maxOutputTokens を明示指定した場合に、その上限値でモデルを呼び出して結果を返すことを確かめる。 用途に応じて出力トークン上限を調整できるようにするためである。
+       *
+       * @given 有効な JSON 応答と maxOutputTokens 4096
+       * @when generateWithFallback を maxOutputTokens 指定で呼び出す
+       * @then maxOutputTokens に 4096 を渡して結果を返す
+       */
+      @Test
+      void トークン上限を指定した場合_指定上限で結果を返す() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(textWithFinishReason("{\"name\":\"高橋\",\"age\":40}", FinishReason.Known.STOP))
+            .when(models)
+            .generateContent(anyString(), anyString(), any());
+        useClient(models);
+
+        Person person = new Gemini("key").generateWithFallback("質問", Person.class, 0f, 4096);
+
+        assertThat(person.name).isEqualTo("高橋");
+        assertThat(person.age).isEqualTo(40);
+        ArgumentCaptor<GenerateContentConfig> configCaptor =
+            ArgumentCaptor.forClass(GenerateContentConfig.class);
+        verify(models, times(1)).generateContent(anyString(), eq("質問"), configCaptor.capture());
+        assertThat(configCaptor.getValue().maxOutputTokens()).contains(4096);
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * maxOutputTokens が 0 以下の場合は、API を呼ばず IllegalArgumentException を投げることを確かめる。 不正な出力上限による API
+       * エラーを事前に防ぐためである。
+       *
+       * @given maxOutputTokens が 0
+       * @when generateWithFallback を呼び出す
+       * @then Models を呼ばず IllegalArgumentException の例外を投げる
+       */
+      @Test
+      void maxOutputTokensが0以下の場合_APIを呼ばず例外を投げる() {
+        Models models = mock(Models.class);
+        useClient(models);
+
+        assertThatThrownBy(() -> new Gemini("key").generateWithFallback("質問", Person.class, 0f, 0))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("maxOutputTokens must be positive");
+        verifyNoInteractions(models);
+      }
+    }
+  }
+
+  @Nested
+  class executeSdkCall {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * HTTP 429 が2回発生した後に成功した場合、ApiRetryHelper により3回目で成功することを確かめる。 一時的なレート制限から自動回復するためである。
+       *
+       * @given 1・2回目が HTTP 429 の ApiException、3回目が "はい" の応答を返す
+       * @when generate を呼び出す
+       * @then 3回目で "はい" を返す
+       */
+      @Test
+      void HTTP429が2回発生し3回目で成功する場合_再試行して結果を返す() throws Exception {
+        GenerateContentResponse ok = text("はい");
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), isNull()))
+            .thenThrow(new ApiException(429, "RESOURCE_EXHAUSTED", "rate limit"))
+            .thenThrow(new ApiException(429, "RESOURCE_EXHAUSTED", "rate limit"))
+            .thenReturn(ok);
+        useClient(models);
+
+        assertThat(new Gemini("key").generate("質問").getAnswer()).isEqualTo("はい");
+        verify(models, times(3)).generateContent(anyString(), anyString(), isNull());
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * HTTP 503 が3回連続で発生した場合、3回試行した後に例外を投げることを確かめる。 一時障害の上限試行後は上位へ異常を通知するためである。
+       *
+       * @given 常に HTTP 503 の ApiException を投げる SDK 呼び出し
+       * @when executeSdkCall を呼び出す
+       * @then 3回試行後に HttpStatusException の例外を投げる
+       */
+      @Test
+      void HTTP503が3回連続する場合_3回試行して例外を投げる() {
+        Models models = mock(Models.class);
+        when(models.generateContent(anyString(), anyString(), isNull()))
+            .thenThrow(new ApiException(503, "UNAVAILABLE", "overloaded"));
+        useClient(models);
+
+        assertThatThrownBy(
+                () ->
+                    new Gemini("key")
+                        .executeSdkCall(
+                            () -> models.generateContent("gemini-2.5-flash-lite", "質問", null)))
+            .isInstanceOf(ApiRetryHelper.HttpStatusException.class)
+            .hasMessageContaining("503");
+        verify(models, times(3)).generateContent(anyString(), anyString(), isNull());
+      }
+
+      /**
+       * 429 と 503 以外の HTTP 400 エラーは再試行せず即座に例外を投げることを確かめる。 クライアント起因のエラーで無駄なリトライを行わないためである。
+       *
+       * @given HTTP 400 の ApiException を投げる SDK 呼び出し
+       * @when executeSdkCall を呼び出す
+       * @then 1回のみ試行し、そのまま ApiException の例外を投げる
+       */
+      @Test
+      void HTTP400の場合_再試行せず例外を投げる() {
+        Models models = mock(Models.class);
+        ApiException badRequest = new ApiException(400, "INVALID_ARGUMENT", "bad request");
+        when(models.generateContent(anyString(), anyString(), isNull())).thenThrow(badRequest);
+        useClient(models);
+
+        assertThatThrownBy(
+                () ->
+                    new Gemini("key")
+                        .executeSdkCall(
+                            () -> models.generateContent("gemini-2.5-flash-lite", "質問", null)))
+            .isSameAs(badRequest);
+        verify(models, times(1)).generateContent(anyString(), anyString(), isNull());
       }
     }
   }
@@ -1672,6 +2147,17 @@ class GeminiTest {
   }
 
   /**
+   * 使用履歴として記録されたモデル名を取り出す.
+   *
+   * @return 記録されたモデル名
+   */
+  private String recordedModel() {
+    ArgumentCaptor<PutItemRequest> captor = ArgumentCaptor.forClass(PutItemRequest.class);
+    verify(dynamoClient).putItem(captor.capture());
+    return captor.getValue().item().get("model").s();
+  }
+
+  /**
    * 本文を持つ生成の応答を作る.
    *
    * @param body 本文
@@ -1680,6 +2166,21 @@ class GeminiTest {
   private static GenerateContentResponse text(final String body) {
     GenerateContentResponse response = mock(GenerateContentResponse.class);
     when(response.text()).thenReturn(body);
+    return response;
+  }
+
+  /**
+   * 本文と終了理由を持つ生成の応答を作る.
+   *
+   * @param body 本文
+   * @param finishReason 終了理由
+   * @return 生成の応答
+   */
+  private static GenerateContentResponse textWithFinishReason(
+      final String body, final FinishReason.Known finishReason) {
+    GenerateContentResponse response = mock(GenerateContentResponse.class);
+    when(response.text()).thenReturn(body);
+    when(response.finishReason()).thenReturn(new FinishReason(finishReason));
     return response;
   }
 

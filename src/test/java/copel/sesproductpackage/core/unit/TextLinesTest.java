@@ -87,6 +87,44 @@ class TextLinesTest {
       void 同じ行が3回ある場合_3回目を除いた本文を返す() {
         assertThat(TextLines.of("a\na\na\nb").withoutNoise().join()).isEqualTo("a\na\nb");
       }
+
+      /**
+       * Markdown 表の NaN セルとヘッダーの Unnamed 列を正規化し、空セル列と NaN のみ行を除去することを確かめる。
+       * 無意味な空列と空行を省いてプロンプトのトークン数を削減するためである。
+       *
+       * @given Unnamed と NaN 列および NaN のみの行を含む Markdown 表
+       * @when withoutNoise を実行して join を実行する
+       * @then 空セル列と空セル行を除去し、有効な列・行のみを返す
+       */
+      @Test
+      void Markdown表にNaNとUnnamed空列がある場合_圧縮した本文を返す() {
+        String input =
+            "## 経歴\n"
+                + "| Unnamed: 0 | 案件 | Unnamed: 2 | スキル |\n"
+                + "| --- | --- | --- | --- |\n"
+                + "| NaN | ECサイト | NaN | Java |\n"
+                + "| NaN | NaN | NaN | NaN |";
+
+        assertThat(TextLines.of(input).withoutNoise().join())
+            .isEqualTo("## 経歴\n| 案件 | スキル |\n| --- | --- |\n| ECサイト | Java |");
+      }
+
+      /**
+       * 2つの別々の表ブロックがある場合、それぞれのブロック単位で空セル列を圧縮することを確かめる。 表ごとに異なる列構成を互いに干渉させず維持するためである。
+       *
+       * @given 右列が空の表1と左列が空の表2の間に空行と見出しがある本文
+       * @when withoutNoise を実行して join を実行する
+       * @then 表1は右列、表2は左列がそれぞれ圧縮された本文を返す
+       */
+      @Test
+      void 複数の表ブロックがある場合_ブロックごとに空セル列を圧縮した本文を返す() {
+        String input =
+            "表1\n| A | NaN |\n| --- | --- |\n| 1 | NaN |\n\n"
+                + "表2\n| NaN | B |\n| --- | --- |\n| NaN | 2 |";
+
+        assertThat(TextLines.of(input).withoutNoise().join())
+            .isEqualTo("表1\n| A |\n| --- |\n| 1 |\n表2\n| B |\n| --- |\n| 2 |");
+      }
     }
 
     @Nested
@@ -164,6 +202,48 @@ class TextLinesTest {
       @Test
       void 同じ行が4回の場合_3回目以降を除いた本文を返す() {
         assertThat(TextLines.of("a\na\na\na").withoutNoise().join()).isEqualTo("a\na");
+      }
+
+      /**
+       * 全列が空になる表ブロックが文中にある場合、その表だけを除き前後の本文を残すことを確かめる。 空の表が残ると後続の要約や抽出にノイズを与えるためである。
+       *
+       * @given 前後の通常行に挟まれた全列空の表ブロック
+       * @when withoutNoise を実行して join を実行する
+       * @then 前後の通常行だけを返す
+       */
+      @Test
+      void 全列が空の表ブロックが文中にある場合_表のみ除いた本文を返す() {
+        String input = "見出し\n| Unnamed: 0 |\n| --- |\n| NaN |\n末尾";
+
+        assertThat(TextLines.of(input).withoutNoise().join()).isEqualTo("見出し\n末尾");
+      }
+
+      /**
+       * 表の行でない通常行に含まれる NaN や Unnamed: 0 は正規化せず残すことを確かめる。 本文のテキストを誤って表セルの欠損値とみなさないためである。
+       *
+       * @given 通常行 "メモ: NaN と Unnamed: 0"
+       * @when withoutNoise を実行して join を実行する
+       * @then そのままの文字列を返す
+       */
+      @Test
+      void 非表行にNaNとUnnamedがある場合_変更しない本文を返す() {
+        assertThat(TextLines.of("メモ: NaN と Unnamed: 0").withoutNoise().join())
+            .isEqualTo("メモ: NaN と Unnamed: 0");
+      }
+
+      /**
+       * NaN 正規化後に同一内容となる表の行が3回以上続く場合、3回目以降を取り除くことを確かめる。 正規化後の重複行も通常の重複行除去と一貫して扱うためである。
+       *
+       * @given "| A | NaN |"、"| A | |"、"| A | NaN |" と別の行を含む表
+       * @when withoutNoise を実行して join を実行する
+       * @then 3回目以降を除いた本文を返す
+       */
+      @Test
+      void NaN正規化後に3回重複する表の行がある場合_3回目以降を除いた本文を返す() {
+        String input = "| 項目 | 備考 |\n| --- | --- |\n| A | NaN |\n| A |  |\n| A | NaN |\n| B | 値 |";
+
+        assertThat(TextLines.of(input).withoutNoise().join())
+            .isEqualTo("| 項目 | 備考 |\n| --- | --- |\n| A |  |\n| A |  |\n| B | 値 |");
       }
     }
   }

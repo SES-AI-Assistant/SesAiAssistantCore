@@ -6,6 +6,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import copel.sesproductpackage.tools.testsupport.clock.FixedClock;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -244,10 +245,48 @@ class SkillsheetInfoSchemaTest {
 
         assertThat(schemaOf(projects).toSummaryText()).contains("・Java: 4年2ヶ月");
       }
+
+      /**
+       * 日付き開始年月と終了年月現在を実行当月として要約することを確かめる。 参画中の案件も最新の経験として要約に含めるためである。
+       *
+       * @given 現在時刻が 2026年11月22日 で、開始が "2026年4月1日"、終了が "現在"、スキルが "Java" の案件が1件
+       * @when toSummaryText を実行する
+       * @then "・Java: 8ヶ月" と "2026年4月-2026年11月: 進行中案件" を含む要約を返す
+       */
+      @Test
+      @FixedClock("2026-11-22T10:00:00+09:00")
+      void 日付き開始年月と終了年月現在の場合_実行当月までの要約を返す() {
+        SkillsheetInfoSchema schema = schemaOf(project("2026年4月1日", "現在", "進行中案件", "Java"));
+
+        assertThat(schema.toSummaryText())
+            .isEqualTo("■スキル・経験\n・Java: 8ヶ月\n■直近のPJ経験\n2026年4月-2026年11月: 進行中案件");
+      }
     }
 
     @Nested
     class 異常系 {
+
+      /**
+       * 開始年月が実行当月より未来や年のみの案件は除外し、正常案件だけ要約することを確かめる。 不正な期間の案件で要約全体の生成を失敗させないためである。
+       *
+       * @given 現在時刻が 2026年11月22日 で、未来開始の案件、年のみの案件、正常案件が1件ずつ
+       * @when toSummaryText を実行する
+       * @then 正常案件のみ要約し、WARN のログを2件出す
+       */
+      @Test
+      @FixedClock("2026-11-22T10:00:00+09:00")
+      void 開始年月が未来で終了が現在や年のみの場合_正常案件のみの要約を返す() {
+        SkillsheetInfoSchema schema =
+            schemaOf(
+                project("2026年12月", "現在", "未来開始", "Oracle"),
+                project("2025年", "2026年3月", "年のみ", "Python"),
+                project("2026年10月15日", " 現在 ", "正常案件", "Java"));
+
+        assertThat(schema.toSummaryText())
+            .isEqualTo("■スキル・経験\n・Java: 2ヶ月\n■直近のPJ経験\n2026年10月-2026年11月: 正常案件");
+        assertThat(logAppender.list).extracting(ILoggingEvent::getLevel).containsOnly(Level.WARN);
+        assertThat(logAppender.list).hasSize(2);
+      }
 
       /**
        * 案件の一覧が null の場合に、空文字を返すことを確かめる。 案件が未設定の応答でも例外にせず、要約を作らないためである。
@@ -499,6 +538,63 @@ class SkillsheetInfoSchemaTest {
 
         assertThat(schemaOf(projects).toSummaryText())
             .isEqualTo("■スキル・経験\n" + String.join("\n", expectedLines));
+      }
+    }
+  }
+
+  @Nested
+  class shouldRetryExtraction {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 有効な案件が1件以上抽出され要約が空でない場合は、false を返すことを確かめる。 有効な結果が得られた場合に不要な上位モデル再試行を避けるためである。
+       *
+       * @given 開始 "2024年4月"、終了 "2024年6月"、スキル "Java" の案件が1件
+       * @when shouldRetryExtraction を実行する
+       * @then false を返す
+       */
+      @Test
+      void 有効な案件が1件以上ある場合_falseを返す() {
+        SkillsheetInfoSchema schema = schemaOf(project("2024年4月", "2024年6月", "基幹開発", "Java"));
+
+        assertThat(schema.shouldRetryExtraction()).isFalse();
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 案件が1件以上抽出されたのに全件除外され要約が空の場合は、true を返すことを確かめる。 期間解釈の誤りで要約が空になった抽出結果を再試行対象にするためである。
+       *
+       * @given 開始が年のみの不正期間 "2024年"、終了 "2024年6月" の案件が1件
+       * @when shouldRetryExtraction を実行する
+       * @then true を返す
+       */
+      @Test
+      void 抽出された案件が全件除外され要約が空の場合_trueを返す() {
+        SkillsheetInfoSchema schema = schemaOf(project("2024年", "2024年6月", "基幹開発", "Java"));
+
+        assertThat(schema.shouldRetryExtraction()).isTrue();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 抽出された案件一覧が null または 0 件の空リストの場合は、false を返すことを確かめる。 スキルシート以外の入力に対する空の応答を再試行しないためである。
+       *
+       * @given projectExperiences が null のスキーマと空リストのスキーマ
+       * @when shouldRetryExtraction を実行する
+       * @then どちらも false を返す
+       */
+      @Test
+      void 案件一覧がnullまたは空リストの場合_falseを返す() {
+        assertThat(new SkillsheetInfoSchema().shouldRetryExtraction()).isFalse();
+        assertThat(schemaOf().shouldRetryExtraction()).isFalse();
       }
     }
   }

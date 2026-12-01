@@ -1,9 +1,12 @@
 package copel.sesproductpackage.core.unit;
 
+import copel.sesproductpackage.core.api.markitdown.MarkItDown;
 import copel.sesproductpackage.core.util.Properties;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Base64;
+import java.util.Locale;
 import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Getter;
@@ -14,6 +17,7 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.hwpf.HWPFDocument;
 import org.apache.poi.hwpf.extractor.WordExtractor;
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -67,47 +71,98 @@ public class SkillSheet {
    * @throws IOException 入出力（ファイル・ストリーム）の操作に失敗した場合
    */
   public void setFileContentFromByte(final byte[] data) throws IOException {
-    if (this.fileName != null && data != null) {
-      try {
-        // Base64にエンコード
-        String base64 = java.util.Base64.getEncoder().encodeToString(data);
+    if (this.fileName == null || data == null) {
+      return;
+    }
+    String base64 = Base64.getEncoder().encodeToString(data);
+    MarkItDown.MarkitdownLambdaRequestEntity mdReq =
+        MarkItDown.MarkitdownLambdaRequestEntity.builder()
+            .fileBase64(base64)
+            .filename(this.fileName)
+            .build();
+    invokeMarkitdownWithFallback(mdReq, data);
+  }
 
-        // markitdown-lambdaを呼び出すリクエストを構築
-        copel.sesproductpackage.core.api.markitdown.MarkItDown.MarkitdownLambdaRequestEntity mdReq =
-            copel.sesproductpackage.core.api.markitdown.MarkItDown.MarkitdownLambdaRequestEntity
-                .builder()
-                .fileBase64(base64)
-                .filename(this.fileName)
-                .build();
+  /**
+   * S3 に保存済みのスキルシートを指定して markitdown-lambda を呼び出し、失敗または空文字時はバイナリデータでローカルパースへフォールバックして このクラスの
+   * fileContent にセットします.
+   *
+   * <p>S3 バケットまたはキーが未設定（null・空白）でフォールバック用バイナリデータがある場合は、ローカルパースを実行する。
+   *
+   * @param s3Bucket S3 バケット名
+   * @param s3Key S3 オブジェクトキー
+   * @param fallbackData フォールバック用のバイナリデータ（不要な場合は null 可）
+   * @throws IOException 入出力（ファイル・ストリーム）の操作に失敗した場合
+   */
+  public void setFileContentFromS3(
+      final String s3Bucket, final String s3Key, final byte[] fallbackData) throws IOException {
+    if (this.fileName == null) {
+      return;
+    }
+    if (s3Bucket == null || s3Bucket.isBlank() || s3Key == null || s3Key.isBlank()) {
+      fallbackLocalParse(fallbackData);
+      return;
+    }
+    MarkItDown.MarkitdownLambdaRequestEntity mdReq =
+        MarkItDown.MarkitdownLambdaRequestEntity.builder()
+            .s3(
+                MarkItDown.MarkitdownLambdaRequestEntity.S3ObjectRef.builder()
+                    .bucket(s3Bucket)
+                    .key(s3Key)
+                    .build())
+            .filename(this.fileName)
+            .build();
+    invokeMarkitdownWithFallback(mdReq, fallbackData);
+  }
 
-        log.info("markitdown-lambda を呼び出してスキルシートをパースします。ファイル名: {}", this.fileName);
-        copel.sesproductpackage.core.api.markitdown.MarkItDown.MarkitdownLambdaResponseEntity
-            mdRes = copel.sesproductpackage.core.api.markitdown.MarkItDown.invoke(mdReq);
-
-        if (mdRes.isSuccess() && mdRes.getMarkdown() != null && !mdRes.getMarkdown().isBlank()) {
-          this.fileContent = mdRes.getMarkdown();
-          log.info("markitdown-lambda によるパースに成功しました。文字数: {}", this.fileContent.length());
-        } else {
-          // フォールバックして処理を続けられるため、アラーム通知の対象になる ERROR ではなく WARN にする
-          String errMsg = mdRes.getError() != null ? mdRes.getError().getMessage() : "不明なエラー";
-          log.warn("markitdown-lambda によるパースが失敗しました: {}", errMsg);
-          throw new IOException("markitdown-lambda によるパース失敗: " + errMsg);
-        }
-      } catch (Exception e) {
-        // フォールバックも失敗した場合は IOException が呼び出し元へ伝わり、そこで ERROR になる
-        log.warn("markitdown-lambda の呼び出し中にエラーが発生しました。従来のローカルパース処理へフォールバックします。", e);
-        // フォールバックとして従来の Apache POI / PDFBox によるパースを走らせる
-        fallbackLocalParse(data);
+  /**
+   * markitdown-lambda を呼び出して本文を取得し、失敗または空応答時はローカルパースへフォールバックします.
+   *
+   * @param mdReq markitdown-lambda へのリクエスト
+   * @param fallbackData フォールバック用のバイナリデータ
+   * @throws IOException ローカルフォールバックの読み込みに失敗した場合
+   */
+  public void invokeMarkitdownWithFallback(
+      final MarkItDown.MarkitdownLambdaRequestEntity mdReq, final byte[] fallbackData)
+      throws IOException {
+    try {
+      log.info("markitdown-lambda を呼び出してスキルシートをパースします。ファイル名: {}", this.fileName);
+      MarkItDown.MarkitdownLambdaResponseEntity mdRes = MarkItDown.invoke(mdReq);
+      if (mdRes.hasUsableMarkdown()) {
+        this.fileContent = mdRes.getMarkdown();
+        log.info("markitdown-lambda によるパースに成功しました。文字数: {}", this.fileContent.length());
+        return;
       }
+      // フォールバックして処理を続けられるため、アラーム通知の対象になる ERROR ではなく WARN にする
+      String errMsg = mdRes.failureReason();
+      log.warn("markitdown-lambda によるパースが失敗しました: {}", errMsg);
+      throw new IOException("markitdown-lambda によるパース失敗: " + errMsg);
+    } catch (Exception e) {
+      // フォールバックも失敗した場合は IOException が呼び出し元へ伝わり、そこで ERROR になる
+      log.warn("markitdown-lambda の呼び出し中にエラーが発生しました。従来のローカルパース処理へフォールバックします。", e);
+      // フォールバックとして従来の Apache POI / PDFBox によるパースを走らせる
+      fallbackLocalParse(fallbackData);
     }
   }
 
-  /** 従来のローカルパース（Apache POI / PDFBox）によるフォールバック処理. */
-  private void fallbackLocalParse(final byte[] data) throws IOException {
+  /**
+   * 従来のローカルパース（Apache POI / PDFBox）によるフォールバック処理を行います.
+   *
+   * <p>拡張子は {@link Locale#ROOT} で小文字化して大文字小文字を区別せず判定し、Excel（{@code .xlsx} / {@code
+   * .xls}）は全シートを走査する。 抽出したテキストが 0 文字の場合は空テキストである旨をログに出力する。
+   *
+   * @param data バイナリデータ
+   * @throws IOException ファイルの読み込みに失敗した場合
+   */
+  public void fallbackLocalParse(final byte[] data) throws IOException {
+    if (this.fileName == null || data == null) {
+      return;
+    }
     InputStream inputStream = new ByteArrayInputStream(data);
+    String lowerFileName = this.fileName.toLowerCase(Locale.ROOT);
 
     // Wordファイルを処理
-    if (this.fileName.endsWith(".docx")) {
+    if (lowerFileName.endsWith(".docx")) {
       StringBuilder text = new StringBuilder();
       try (XWPFDocument doc = new XWPFDocument(inputStream)) {
         for (XWPFParagraph paragraph : doc.getParagraphs()) {
@@ -126,7 +181,7 @@ public class SkillSheet {
         }
       }
       this.fileContent = text.toString();
-    } else if (this.fileName.endsWith(".doc")) { // Wordファイルを処理
+    } else if (lowerFileName.endsWith(".doc")) { // Wordファイルを処理
       StringBuilder text = new StringBuilder();
       try (HWPFDocument doc = new HWPFDocument(inputStream);
           WordExtractor extractor = new WordExtractor(doc)) {
@@ -136,29 +191,36 @@ public class SkillSheet {
         text.append(extractor.getText());
         this.fileContent = text.toString();
       }
-    } else if (this.fileName.endsWith(".pdf")) { // PDFファイルを処理
+    } else if (lowerFileName.endsWith(".pdf")) { // PDFファイルを処理
       try (PDDocument document = PDDocument.load(inputStream)) {
         PDFTextStripper stripper = new PDFTextStripper();
         this.fileContent = stripper.getText(document);
       }
-    } else if (this.fileName.endsWith(".xlsx") || this.fileName.endsWith(".xls")) { // Excelファイルを処理
+    } else if (lowerFileName.endsWith(".xlsx") || lowerFileName.endsWith(".xls")) { // Excelファイルを処理
       StringBuilder text = new StringBuilder();
       try (Workbook workbook =
-          this.fileName.endsWith(".xlsx")
+          lowerFileName.endsWith(".xlsx")
               ? new XSSFWorkbook(inputStream)
               : new HSSFWorkbook(inputStream)) {
-        for (Row row : workbook.getSheetAt(0)) {
-          for (Cell cell : row) {
-            CustomCell customCell = new CustomCell(cell);
-            text.append(customCell.getValue(workbook.getCreationHelper().createFormulaEvaluator()))
-                .append(",");
+        FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+        for (int sheetIdx = 0; sheetIdx < workbook.getNumberOfSheets(); sheetIdx++) {
+          for (Row row : workbook.getSheetAt(sheetIdx)) {
+            for (Cell cell : row) {
+              CustomCell customCell = new CustomCell(cell);
+              text.append(customCell.getValue(evaluator)).append(",");
+            }
+            text.append("\n");
           }
-          text.append("\n");
         }
         this.fileContent = text.toString();
       }
     } else { // その他のファイルの場合
       log.info("Word/Excel/PDF以外のファイルのため、スキルシート内容の取得処理をせずに終了します。");
+      return;
+    }
+
+    if (this.fileContent.isEmpty()) {
+      log.info("ローカルパースで抽出されたテキストが0文字でした。ファイル名: {}", this.fileName);
     }
   }
 
@@ -207,10 +269,11 @@ public class SkillSheet {
   }
 
   /**
-   * 本文から読み取りの妨げになる行を取り除き、ファイル内容を書き換えます.
+   * 本文から読み取りの妨げになる行の除去および Markdown 表の正規化・空セル列圧縮を行い、ファイル内容を書き換えます.
    *
-   * <p>取り除くのは、空白だけの行、Markdown の表でセルがすべて空の行、区切り行の2つ目以降の連続、同じ行の3回目以降の出現の4種類だけで、それ以外の行は変えない。
-   * 未抽出（null）の場合は何もしない。 AI に渡す本文は、この処理の後に {@link #getFileContent()} で上限の文字数に切り詰める（前処理 → 切り詰めの順）。
+   * <p>Markdown 表の {@code NaN} セルとヘッダー行の {@code Unnamed: <非負整数>} を空欄へ正規化し、連続する表ブロック内の空セル列を圧縮したうえで、
+   * 空白だけの行、Markdown の表でセルがすべて空の行、区切り行の2つ目以降の連続、同じ行の3回目以降の出現を取り除く。 未抽出（null）の場合は何もしない。 AI
+   * に渡す本文は、この処理の後に {@link #getFileContent()} で上限の文字数に切り詰める（前処理 → 切り詰めの順）。
    * 空の行や繰り返しの行で上限の文字数を使い切らないよう、切り詰めより前に取り除く。
    */
   public void removeNoiseLines() {

@@ -6,6 +6,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +35,7 @@ class ProjectExperienceListTest {
   }
 
   @Nested
-  class コンストラクタ {
+  class コンストラクタ_List {
 
     @Nested
     class 正常系 {
@@ -111,6 +114,63 @@ class ProjectExperienceListTest {
         ProjectExperienceList projects = new ProjectExperienceList(List.of(project));
 
         assertThat(projects.skillExperiencesByMonths()).isEmpty();
+      }
+    }
+  }
+
+  @Nested
+  class コンストラクタ_List_Clock {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 日付き開始年月と終了年月現在を実行当月として集計することを確かめる。 参画中の案件も当月までの経験として反映するためである。
+       *
+       * @given 開始 "2026年4月1日"、終了 " 現在 "、スキル "Java"、時計が 2026年11月22日
+       * @when ProjectExperienceList を生成し、skillExperiencesByMonths と recentDetails を実行する
+       * @then "・Java: 8ヶ月" と "2026年4月-2026年11月: 進行中の案件" を返す
+       */
+      @Test
+      void 終了年月が現在の案件の場合_時計の実行当月で集計した結果を返す() {
+        Clock clock =
+            Clock.fixed(Instant.parse("2026-11-22T10:00:00+09:00"), ZoneId.of("Asia/Tokyo"));
+        SkillsheetInfoSchema.ProjectExperience project =
+            project("2026年4月1日", " 現在 ", "進行中の案件", List.of("Java"));
+        ProjectExperienceList projects = new ProjectExperienceList(List.of(project), clock);
+
+        assertThat(projects.skillExperiencesByMonths())
+            .extracting(SkillExperience::toSummaryLine)
+            .containsExactly("・Java: 8ヶ月");
+        assertThat(projects.recentDetails(5))
+            .extracting(ProjectDetail::toSummaryLine)
+            .containsExactly("2026年4月-2026年11月: 進行中の案件");
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 開始年月が実行当月より未来で終了が現在なら集計から除外することを確かめる。 開始が終了より後の案件を誤って集計しないためである。
+       *
+       * @given 時計が 2026年11月22日 で、開始年月が "2026年12月"、終了年月が "現在" の案件が1件
+       * @when skillExperiencesByMonths と recentDetails を実行する
+       * @then スキルの経験と内訳がどちらも空を返し、WARN のログを1件出す
+       */
+      @Test
+      void 開始年月が未来で終了年月が現在の場合_除外して空の結果を返す() {
+        Clock clock =
+            Clock.fixed(Instant.parse("2026-11-22T10:00:00+09:00"), ZoneId.of("Asia/Tokyo"));
+        SkillsheetInfoSchema.ProjectExperience project =
+            project("2026年12月", "現在", "未来開始の案件", List.of("Java"));
+        ProjectExperienceList projects = new ProjectExperienceList(List.of(project), clock);
+
+        assertThat(projects.skillExperiencesByMonths()).isEmpty();
+        assertThat(projects.recentDetails(5)).isEmpty();
+        assertThat(logAppender.list)
+            .extracting(ILoggingEvent::getLevel)
+            .containsExactly(Level.WARN);
       }
     }
   }

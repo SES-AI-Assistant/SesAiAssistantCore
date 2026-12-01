@@ -2,18 +2,21 @@ package copel.sesproductpackage.core.api.gpt.schema.entity;
 
 import copel.sesproductpackage.core.unit.ProjectPeriod;
 import copel.sesproductpackage.core.unit.SkillName;
+import copel.sesproductpackage.core.util.ApplicationClock;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * AIが案件ごとに抽出した経験の一覧を、集計して表すクラス.
  *
- * <p>案件は、開始年月と終了年月が「YYYY年M月」として解釈でき、終了が開始より前でない場合だけ集計する。 集計できない案件は WARN
+ * <p>案件は、開始年月と終了年月（「現在」は実行当月、「YYYY年M月D日」は日切り捨て）を解釈でき、終了が開始より前でない場合だけ集計する。 集計できない案件は WARN
  * ログを出して除外し、内訳にも含めない。例外で登録全体を失敗させないためである。
  *
  * <p>スキルは、案件の期間の和集合の月数で集計する。同じ案件の期間が重なる月は1回だけ数える。
@@ -38,17 +41,31 @@ final class ProjectExperienceList {
   /**
    * コンストラクタ. 案件の一覧を集計します.
    *
-   * <p>案件の一覧が null の場合は、案件が無いものとして扱う。
+   * <p>案件の一覧が null の場合は、案件が無いものとして扱う。終了年月の「現在」は {@link ApplicationClock} 基準の当月として解釈する。
    *
    * @param projects AIが抽出した案件の一覧
    */
   ProjectExperienceList(final List<SkillsheetInfoSchema.ProjectExperience> projects) {
+    this(projects, ApplicationClock.INSTANCE.clock());
+  }
+
+  /**
+   * コンストラクタ. 指定された時計を基準にして案件の一覧を集計します.
+   *
+   * <p>案件の一覧が null の場合は、案件が無いものとして扱う。テスト時に時計を差し替えて「現在」の解釈を検証できるようにするため、時計を引数で受け取る。
+   *
+   * @param projects AIが抽出した案件の一覧
+   * @param clock 「現在」を解釈するための時計
+   */
+  ProjectExperienceList(
+      final List<SkillsheetInfoSchema.ProjectExperience> projects, final Clock clock) {
+    Objects.requireNonNull(clock, "時計にはnullを指定できません。");
     if (projects == null) {
       return;
     }
     for (SkillsheetInfoSchema.ProjectExperience project : projects) {
       Optional<ProjectPeriod> period =
-          ProjectPeriod.of(project.getStartMonth(), project.getEndMonth());
+          ProjectPeriod.of(project.getStartMonth(), project.getEndMonth(), clock);
       if (period.isEmpty()) {
         log.warn(
             "スキルシートの案件を集計から除外しました。開始年月: {}, 終了年月: {}",
