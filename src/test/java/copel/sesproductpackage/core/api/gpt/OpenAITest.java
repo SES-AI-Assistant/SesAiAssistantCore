@@ -441,14 +441,107 @@ class OpenAITest {
         assertThat(sent.toString(StandardCharsets.UTF_8))
             .contains("\"role\":\"user\"", "\"content\":\"質問\"", "\"model\":\"gpt-4\"");
       }
+
+      /**
+       * 応答が503の後に成功する場合に、接続ごとに1回ずつ閉じて2回目の回答を返すことを確かめる。 一時的な過負荷は状態コードで判定して再試行し、処理を続けることを守る。
+       *
+       * @given 1回目の応答が503で、2回目の応答が回答 "はい" である
+       * @when generate を "質問" で呼び出す
+       * @then 1回目と2回目の接続をそれぞれ1回閉じ、回答 "はい" を返す
+       */
+      @Test
+      void ステータス503が1回発生した後に成功する場合_接続ごとに1回閉じて2回目の回答を返す() throws Exception {
+        HttpURLConnection failing = status(503, null, null);
+        HttpURLConnection ok = status(200, null, CHAT_OK);
+        try (AutoCloseable opened = openSequence(failing, ok)) {
+          assertThat(new OpenAI("key").generate("質問").getAnswer()).isEqualTo("はい");
+        }
+        verify(failing, times(1)).disconnect();
+        verify(ok, times(1)).disconnect();
+      }
+
+      /**
+       * 応答が429の後に成功する場合に、2回目の回答を返すことを確かめる。 利用上限に一時的に達した場合も、待ってから再試行して処理を続ける。
+       *
+       * @given 1回目の応答が429で、2回目の応答が回答 "はい" である
+       * @when generate を "質問" で呼び出す
+       * @then 回答 "はい" を返す
+       */
+      @Test
+      void ステータス429が1回発生した後に成功する場合_2回目の回答を返す() throws Exception {
+        HttpURLConnection failing = status(429, null, null);
+        HttpURLConnection ok = status(200, null, CHAT_OK);
+        try (AutoCloseable opened = openSequence(failing, ok)) {
+          assertThat(new OpenAI("key").generate("質問").getAnswer()).isEqualTo("はい");
+        }
+      }
+
+      /**
+       * 応答が503、429、成功の順の場合に、3回目の回答を返すことを確かめる。 状態コードが混在しても、総試行3回の範囲で再試行する仕様である。
+       *
+       * @given 1回目の応答が503、2回目が429、3回目が回答 "はい" である
+       * @when generate を "質問" で呼び出す
+       * @then 回答 "はい" を返す
+       */
+      @Test
+      void ステータス503と429が続いた後に成功する場合_3回目の回答を返す() throws Exception {
+        try (AutoCloseable opened =
+            openSequence(
+                status(503, null, null), status(429, null, null), status(200, null, CHAT_OK))) {
+          assertThat(new OpenAI("key").generate("質問").getAnswer()).isEqualTo("はい");
+        }
+      }
     }
 
     @Nested
     class 異常系 {
 
       /**
-       * 読み取りがタイムアウトした場合に、SocketTimeoutException をそのまま投げ、再試行せず、接続を閉じることを確かめる。
-       * 質問応答は元から再試行しない仕様であり、タイムアウトも同じ扱いにして、閉じない接続を残さない。
+       * 応答が503のまま3回続く場合に、3回目で諦めて HttpStatusException を投げることを確かめる。 再試行を無限に続けると、呼び出し元の Lambda
+       * が時間切れになる。
+       *
+       * @given 3回とも応答のステータスが503である
+       * @when generate を "質問" で呼び出す
+       * @then 状態コード503の HttpStatusException を投げ、3つの接続をそれぞれ1回閉じる
+       */
+      @Test
+      void ステータス503が3回続く場合_HttpStatusExceptionを投げる() throws Exception {
+        HttpURLConnection first = status(503, null, null);
+        HttpURLConnection second = status(503, null, null);
+        HttpURLConnection third = status(503, null, null);
+        try (AutoCloseable opened = openSequence(first, second, third)) {
+          assertThatThrownBy(() -> new OpenAI("key").generate("質問"))
+              .isInstanceOfSatisfying(
+                  ApiRetryHelper.HttpStatusException.class,
+                  e -> assertThat(e.getStatusCode()).isEqualTo(503));
+        }
+        verify(first, times(1)).disconnect();
+        verify(second, times(1)).disconnect();
+        verify(third, times(1)).disconnect();
+      }
+
+      /**
+       * 応答が429のまま3回続く場合に、3回目で諦めて HttpStatusException を投げることを確かめる。 利用上限の超過が続く間は、再試行しても成功しない。
+       *
+       * @given 3回とも応答のステータスが429である
+       * @when generate を "質問" で呼び出す
+       * @then 状態コード429の HttpStatusException を投げる
+       */
+      @Test
+      void ステータス429が3回続く場合_HttpStatusExceptionを投げる() throws Exception {
+        try (AutoCloseable opened =
+            openSequence(
+                status(429, null, null), status(429, null, null), status(429, null, null))) {
+          assertThatThrownBy(() -> new OpenAI("key").generate("質問"))
+              .isInstanceOfSatisfying(
+                  ApiRetryHelper.HttpStatusException.class,
+                  e -> assertThat(e.getStatusCode()).isEqualTo(429));
+        }
+      }
+
+      /**
+       * 読み取りがタイムアウトした場合に、SocketTimeoutException をそのまま投げ、再試行せず、接続を閉じることを確かめる。 429 と 503
+       * 以外は再試行しない仕様であり、タイムアウトも同じ扱いにして、閉じない接続を残さない。
        *
        * @given 応答コードの取得が SocketTimeoutException を投げる
        * @when generate を "質問" で呼び出す
@@ -490,34 +583,38 @@ class OpenAITest {
        *
        * @given 応答のステータスが401で、エラー本文が JSON の文字列である
        * @when generate を "質問" で呼び出す
-       * @then 401 の説明と本文を含む RuntimeException を投げる
+       * @then 401 の説明と本文を含む RuntimeException を投げ、応答コードを1回だけ取得する
        */
       @Test
       void 応答が401の場合_RuntimeExceptionを投げる() throws Exception {
-        try (AutoCloseable opened = open(status(401, "{\"error\":\"x\"}", null))) {
+        HttpURLConnection conn = status(401, "{\"error\":\"x\"}", null);
+        try (AutoCloseable opened = open(conn)) {
           assertThatThrownBy(() -> new OpenAI("key").generate("質問"))
               .isInstanceOf(RuntimeException.class)
               .hasMessageContaining("401 Unauthorized")
               .hasMessageContaining("| OpenAI: {\"error\":\"x\"}");
         }
+        verify(conn, times(1)).getResponseCode();
       }
 
       /**
        * 応答が各エラーステータスの場合に、そのステータスの説明を含む例外を投げることを確かめる。 ステータスごとの原因を取り違えずに伝えることを守る。
        *
-       * @given 応答のステータスが403、404、408、429、500、503 のいずれかで、エラー本文が無い
+       * @given 応答のステータスが400、403、404、408、500 のいずれかで、エラー本文が無い
        * @when generate を "質問" で呼び出す
-       * @then 各ステータスの説明を含む RuntimeException を投げる
+       * @then 各ステータスの説明を含む RuntimeException を投げ、各ステータスで応答コードを1回だけ取得する
        */
       @Test
       void 応答が他のエラーステータスの場合_RuntimeExceptionを投げる() throws Exception {
-        int[] codes = {400, 403, 404, 408, 429, 500, 503};
+        int[] codes = {400, 403, 404, 408, 500};
         for (int code : codes) {
-          try (AutoCloseable opened = open(status(code, null, null))) {
+          HttpURLConnection conn = status(code, null, null);
+          try (AutoCloseable opened = open(conn)) {
             assertThatThrownBy(() -> new OpenAI("key").generate("質問"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining(String.valueOf(code));
           }
+          verify(conn, times(1)).getResponseCode();
         }
       }
 
