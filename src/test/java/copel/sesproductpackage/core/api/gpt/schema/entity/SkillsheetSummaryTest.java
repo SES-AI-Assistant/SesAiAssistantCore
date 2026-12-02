@@ -101,53 +101,99 @@ class SkillsheetSummaryTest {
         assertThat(summary.toText())
             .isEqualTo("■スキル・経験\n・Java: 3ヶ月\n■直近のPJ経験\n2024年4月-2024年6月: " + perspective);
       }
-    }
-  }
-
-  @Nested
-  class withoutLastLine {
-
-    @Nested
-    class 正常系 {
 
       /**
-       * 内訳がある場合に、末尾の内訳を1件だけ落とすことを確かめる。 内訳は新しい順に並ぶため、末尾が最も古い案件になるためである。
+       * 要約がちょうど1000文字の場合に、行を落とさずそのまま返すことを確かめる。 上限は1000文字以内であり、1000文字は超えないためである。
        *
-       * @given 内訳が2件、スキル "Java" の1件
-       * @when withoutLastLine を実行して toText を実行する
-       * @then 先頭の内訳だけを残した要約を返す
+       * @given スキル "Java" の経験が3か月、内容が 955 文字の内訳1件で、要約がちょうど1000文字になる
+       * @when toText を実行する
+       * @then スキルと内訳を含む1000文字の要約を返す
        */
       @Test
-      void 内訳がある場合_末尾の内訳を1件落とした要約を返す() {
+      void 要約がちょうど1000文字の場合_落とさずに1000文字の要約を返す() {
         SkillsheetSummary summary =
             new SkillsheetSummary(
                 List.of(skill("Java", "2024年4月", "2024年6月")),
-                List.of(
-                    detail("2024年4月", "2024年6月", "新しい案件"), detail("2023年4月", "2023年6月", "古い案件")));
+                List.of(detail("2024年4月", "2024年6月", "あ".repeat(955))));
 
-        assertThat(summary.withoutLastLine().toText())
-            .isEqualTo("■スキル・経験\n・Java: 3ヶ月\n■直近のPJ経験\n2024年4月-2024年6月: 新しい案件");
+        assertThat(summary.toText())
+            .hasSize(1000)
+            .isEqualTo("■スキル・経験\n・Java: 3ヶ月\n■直近のPJ経験\n2024年4月-2024年6月: " + "あ".repeat(955));
       }
-    }
-
-    @Nested
-    class 境界値 {
 
       /**
-       * 内訳が無い場合に、スキルの末尾の行を1件だけ落とすことを確かめる。 内訳を落とし終えた後は、月数の少ないスキルから落とすためである。
+       * 要約が1001文字の場合に、唯一の内訳と内訳の見出しを落とすことを確かめる。 内訳を落としきったときに、見出しだけを残さないためである。
        *
-       * @given 内訳が空で、スキル "Java" が6か月、"AWS" が3か月の2件
-       * @when withoutLastLine を実行して toText を実行する
+       * @given スキル "Java" の経験が3か月、内容が 956 文字の内訳1件で、要約が1001文字になる
+       * @when toText を実行する
+       * @then スキルの見出しと行だけを返す
+       */
+      @Test
+      void 要約が1001文字の場合_内訳と見出しを落とした要約を返す() {
+        SkillsheetSummary summary =
+            new SkillsheetSummary(
+                List.of(skill("Java", "2024年4月", "2024年6月")),
+                List.of(detail("2024年4月", "2024年6月", "あ".repeat(956))));
+
+        assertThat(summary.toText()).isEqualTo("■スキル・経験\n・Java: 3ヶ月");
+      }
+
+      /**
+       * 内訳が無く要約が1000文字を超える場合に、月数の少ない末尾のスキルを落とすことを確かめる。 内訳を落とし終えた後は、月数の少ないスキルから落とす仕様である。
+       *
+       * @given 内訳が空で、スキル "Java" が6か月、1000文字の名前のスキルが3か月の2件
+       * @when toText を実行する
        * @then 月数の多い "Java" の行だけを残した要約を返す
        */
       @Test
-      void 内訳が無い場合_末尾のスキルを1件落とした要約を返す() {
+      void 内訳が無く要約が1000文字を超える場合_末尾のスキルを落とした要約を返す() {
         SkillsheetSummary summary =
             new SkillsheetSummary(
-                List.of(skill("Java", "2024年1月", "2024年6月"), skill("AWS", "2024年1月", "2024年3月")),
+                List.of(
+                    skill("Java", "2024年1月", "2024年6月"),
+                    skill("あ".repeat(1000), "2024年1月", "2024年3月")),
                 List.of());
 
-        assertThat(summary.withoutLastLine().toText()).isEqualTo("■スキル・経験\n・Java: 6ヶ月");
+        assertThat(summary.toText()).isEqualTo("■スキル・経験\n・Java: 6ヶ月");
+      }
+
+      /**
+       * 先頭のスキルの行だけで1000文字を超える場合に、見出しも出さず空文字を返すことを確かめる。 見出しだけの要約を返すと、AI が経験の無い要員を経験ありと読むためである。
+       *
+       * @given 内訳が空で、1000文字の名前のスキル1件
+       * @when toText を実行する
+       * @then 空文字を返す
+       */
+      @Test
+      void 先頭のスキルの行だけで1000文字を超える場合_空文字を返す() {
+        SkillsheetSummary summary =
+            new SkillsheetSummary(
+                List.of(skill("あ".repeat(1000), "2024年1月", "2024年6月")), List.of());
+
+        assertThat(summary.toText()).isEmpty();
+      }
+
+      /**
+       * スキルが750件ある場合に、1000文字以内の要約を返し、先頭のスキルを残すことを確かめる。 大量のスキルでも、行を落とす処理が終わり上限を守る。
+       *
+       * @given スキル 750 件と、内容が 100 文字の内訳 50 件
+       * @when toText を実行する
+       * @then 先頭のスキルの行を含む1000文字以内の要約を返す
+       */
+      @Test
+      void スキルが750件ある場合_1000文字以内の要約を返す() {
+        List<SkillExperience> skills = new java.util.ArrayList<>();
+        for (int i = 0; i < 750; i++) {
+          skills.add(skill("Skill" + i, "2024年1月", "2024年6月"));
+        }
+        List<ProjectDetail> details = new java.util.ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+          details.add(detail("2024年1月", "2024年6月", "あ".repeat(100)));
+        }
+
+        String text = new SkillsheetSummary(skills, details).toText();
+
+        assertThat(text).hasSizeLessThanOrEqualTo(1000).contains("■スキル・経験\n・Skill0: 6ヶ月");
       }
     }
   }

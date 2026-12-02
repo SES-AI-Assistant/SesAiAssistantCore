@@ -6,6 +6,7 @@ import copel.sesproductpackage.core.util.ApplicationClock;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -95,7 +96,12 @@ final class ProjectExperienceList {
    */
   List<SkillExperience> skillExperiencesByMonths() {
     List<SkillExperience> sorted = new ArrayList<>(this.skills.values());
-    sorted.sort(Comparator.comparingInt((SkillExperience skill) -> skill.months()).reversed());
+    // 経験月数は期間の和集合の計算が要るため、比較のたびに求めず、1スキルにつき1回だけ先に求める
+    Map<SkillExperience, Integer> monthsBySkill = new IdentityHashMap<>();
+    for (SkillExperience skill : sorted) {
+      monthsBySkill.put(skill, skill.months());
+    }
+    sorted.sort(Comparator.comparingInt(monthsBySkill::get).reversed());
     return sorted;
   }
 

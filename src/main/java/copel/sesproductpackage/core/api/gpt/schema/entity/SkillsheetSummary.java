@@ -56,39 +56,57 @@ final class SkillsheetSummary {
   /**
    * 1000文字以内の要約文を返します.
    *
-   * <p>行を組み立てて長さを確かめ、超えていれば末尾の行を1つ落として組み立て直す。 行が無くなれば空文字になり、必ず上限以内で止まる。
+   * <p>各行は1回だけ組み立て、上限を超える間は文字数の合計から末尾の行を1つずつ落とす。 直近の案件の内訳を先に落とし、内訳が無くなってからスキルの経験を落とす。
+   * 行が無くなれば空文字になり、必ず上限以内で止まる。
    *
    * @return 要約文。行が無い場合は空文字
    */
   String toText() {
+    List<String> skillLines = this.skills.stream().map(SkillExperience::toSummaryLine).toList();
+    List<String> detailLines = this.details.stream().map(ProjectDetail::toSummaryLine).toList();
+    int skillCount = skillLines.size();
+    int detailCount = detailLines.size();
+    // 区切りの改行を除いた文字数と行数。見出しは、その見出しの下に行が残っている間だけ数える
+    int chars =
+        skillLines.stream().mapToInt(String::length).sum()
+            + detailLines.stream().mapToInt(String::length).sum();
+    int lineCount = skillCount + detailCount;
+    if (skillCount > 0) {
+      chars += SKILL_HEADING.length();
+      lineCount++;
+    }
+    if (detailCount > 0) {
+      chars += DETAIL_HEADING.length();
+      lineCount++;
+    }
+    while (chars + Math.max(lineCount - 1, 0) > MAX_LENGTH) {
+      if (detailCount > 0) {
+        detailCount--;
+        chars -= detailLines.get(detailCount).length();
+        lineCount--;
+        if (detailCount == 0) {
+          chars -= DETAIL_HEADING.length();
+          lineCount--;
+        }
+      } else {
+        skillCount--;
+        chars -= skillLines.get(skillCount).length();
+        lineCount--;
+        if (skillCount == 0) {
+          chars -= SKILL_HEADING.length();
+          lineCount--;
+        }
+      }
+    }
     List<String> lines = new ArrayList<>();
-    if (!this.skills.isEmpty()) {
+    if (skillCount > 0) {
       lines.add(SKILL_HEADING);
-      for (SkillExperience skill : this.skills) {
-        lines.add(skill.toSummaryLine());
-      }
+      lines.addAll(skillLines.subList(0, skillCount));
     }
-    if (!this.details.isEmpty()) {
+    if (detailCount > 0) {
       lines.add(DETAIL_HEADING);
-      for (ProjectDetail detail : this.details) {
-        lines.add(detail.toSummaryLine());
-      }
+      lines.addAll(detailLines.subList(0, detailCount));
     }
-    String text = String.join("\n", lines);
-    return text.length() > MAX_LENGTH ? withoutLastLine().toText() : text;
-  }
-
-  /**
-   * 末尾の行を1つ落とした要約の元を返します.
-   *
-   * <p>直近の案件の内訳を先に落とし、内訳が無くなってからスキルの経験を落とす。 呼び出し側は、要約文が上限を超えて行が1つ以上ある場合だけ呼ぶ。
-   *
-   * @return 末尾の行を1つ落とした要約の元
-   */
-  SkillsheetSummary withoutLastLine() {
-    if (!this.details.isEmpty()) {
-      return new SkillsheetSummary(this.skills, this.details.subList(0, this.details.size() - 1));
-    }
-    return new SkillsheetSummary(this.skills.subList(0, this.skills.size() - 1), this.details);
+    return String.join("\n", lines);
   }
 }

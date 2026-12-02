@@ -49,6 +49,25 @@ public class OpenAI implements Transformer {
   }
 
   /**
+   * IOException を投げうる、再試行の対象にする処理.
+   *
+   * <p>{@link ApiRetryHelper#executeWithRetry} は検査例外を投げられないため、IOException を RuntimeException
+   * に包んで渡し、 再試行の後で元の IOException に戻すために使う。
+   *
+   * @param <T> 処理の戻り値の型
+   */
+  @FunctionalInterface
+  interface IoCall<T> {
+    /**
+     * 処理を実行する.
+     *
+     * @return 処理の結果
+     * @throws IOException 入出力（ファイル・ストリーム）の操作に失敗した場合
+     */
+    T call() throws IOException;
+  }
+
+  /**
    * HTTP 接続を開く関数（既定は URL から開く）。
    *
    * <p>テストで必要な理由: 実際の HTTP 通信を行わずに、成功・失敗の応答を再現するため。 URL
@@ -114,13 +133,29 @@ public class OpenAI implements Transformer {
       return null;
     }
 
+    return executeWithRetry(() -> embeddingInternal(inputString), "【OpenAI】エンベディング処理でIO例外が発生しました");
+  }
+
+  /**
+   * 処理を、429 と 503 のときだけ再試行して実行する.
+   *
+   * <p>embedding と質問応答の両方で同じ再試行の手順を使うため、ここにまとめる。 IOException は、再試行の後で呼び出し元へ元の例外のまま投げる。
+   *
+   * @param <T> 処理の戻り値の型
+   * @param call 再試行の対象にする処理
+   * @param ioErrorMessage IOException を RuntimeException に包むときのメッセージ
+   * @return 処理の結果
+   * @throws IOException 処理が IOException を投げた場合
+   */
+  private <T> T executeWithRetry(final IoCall<T> call, final String ioErrorMessage)
+      throws IOException {
     try {
       return ApiRetryHelper.executeWithRetry(
           () -> {
             try {
-              return embeddingInternal(inputString);
+              return call.call();
             } catch (IOException e) {
-              throw new RuntimeException("【OpenAI】エンベディング処理でIO例外が発生しました", e);
+              throw new RuntimeException(ioErrorMessage, e);
             }
           });
     } catch (RuntimeException e) {
@@ -195,7 +230,10 @@ public class OpenAI implements Transformer {
     OpenAiChatCompletionRequest chatRequest =
         new OpenAiChatCompletionRequest(
             this.completionModel, List.of(userMessage), temperature, null);
-    String response = postJson(COMPLETION_API_URL, chatRequest);
+    // 429 と 503 は一時的なエラーのため、embedding と同じく再試行する。使用履歴は成功した1回分だけ登録する
+    String response =
+        executeWithRetry(
+            () -> postJson(COMPLETION_API_URL, chatRequest), "【OpenAI】質問応答処理でIO例外が発生しました");
     OpenAiChatCompletionResponse chatResponse =
         ObjectMapperFactory.OBJECT_MAPPER.readValue(response, OpenAiChatCompletionResponse.class);
     String resultText =
