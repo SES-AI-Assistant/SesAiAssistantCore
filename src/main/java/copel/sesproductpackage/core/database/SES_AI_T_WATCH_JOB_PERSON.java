@@ -150,6 +150,26 @@ public class SES_AI_T_WATCH_JOB_PERSON extends EntityBase {
   @Column(physicalName = "person_area", logicalName = "要員エリア区分")
   private String personArea;
 
+  // ================================
+  // SES_AI_T_SKILLSHEET のフィールド（LEFT JOIN先、対象種別が SKILLSHEET の行だけ結合される）
+  // ================================
+
+  /**
+   * スキルシートのファイルID / file_id（結合できたかの判定に使う）.
+   *
+   * <p>ファイル名や要約は NULL を許すため、結合の有無は主キーである file_id の有無で判定する。
+   */
+  @Column(physicalName = "skillsheet_file_id", logicalName = "スキルシートファイルID")
+  private String skillSheetFileId;
+
+  /** スキルシートのファイル名 / file_name */
+  @Column(physicalName = "skillsheet_file_name", logicalName = "スキルシートファイル名")
+  private String skillSheetFileName;
+
+  /** スキルシートの要約 / file_content_summary */
+  @Column(physicalName = "skillsheet_file_content_summary", logicalName = "スキルシート要約")
+  private String skillSheetFileContentSummary;
+
   /**
    * このレコードが案件情報を持つかどうかを判定します. target_type='JOB' で、LEFT JOINの結果 jobTitle が存在する場合に true を返します。
    *
@@ -166,6 +186,18 @@ public class SES_AI_T_WATCH_JOB_PERSON extends EntityBase {
    */
   public boolean hasPersonInfo() {
     return this.personName != null && SES_AI_T_WATCH.TargetType.PERSON == this.targetType;
+  }
+
+  /**
+   * このレコードがスキルシート情報を持つかどうかを判定します. target_type='SKILLSHEET' で、LEFT JOINの結果 skillSheetFileId が存在する場合に
+   * true を返します。
+   *
+   * <p>参照先のスキルシートが削除済みの行は結合されないため false となり、ファイル名と要約は NULL のままになります。
+   *
+   * @return スキルシート情報を持っていればtrue、持たなければfalse
+   */
+  public boolean hasSkillSheetInfo() {
+    return this.skillSheetFileId != null && SES_AI_T_WATCH.TargetType.SKILLSHEET == this.targetType;
   }
 
   @Override

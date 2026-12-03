@@ -25,9 +25,11 @@ public class SES_AI_T_WATCH_JOB_PERSONLot extends EntityLotBase<SES_AI_T_WATCH_J
    * ページング付き条件検索用のSELECT文（WHERE句を含まない）.
    *
    * <p>{@link copel.sesproductpackage.core.database.base.EntityLotBase#selectByQueryPaged}
-   * はbaseSqlに「WHERE」が含まれるかどうかで条件追加の挙動を変えるため、 WHERE句を含まない版を用意する。 WATCH (w) を JOB (j) と PERSON (p) に
-   * LEFT JOIN し、 target_type が 'JOB' の場合は j.job_id でマッチし、 target_type が 'PERSON' の場合は p.person_id
-   * でマッチするようにしている。 register_date で降順ソート（最新のウォッチが最初に表示される）。
+   * はbaseSqlに「WHERE」が含まれるかどうかで条件追加の挙動を変えるため、 WHERE句を含まない版を用意する。 WATCH (w) を JOB (j)、PERSON
+   * (p)、SKILLSHEET (s) に LEFT JOIN し、 target_type が 'JOB' の場合は j.job_id でマッチし、 target_type が
+   * 'PERSON' の場合は p.person_id、 target_type が 'SKILLSHEET' の場合は s.file_id でマッチするようにしている。
+   * スキルシートは一覧でファイル名と要約を表示するため、結合先の項目も取得する。 結合先のテナント条件は TenantFilterSql（EntityLotBase の検索が自動で付ける）が
+   * ON 句に付けるため、 他テナントのスキルシートは結合されない。 register_date で降順ソート（最新のウォッチが最初に表示される）。
    */
   private static final String SELECT_BASE_SQL_FOR_PAGED_QUERY =
       "SELECT w.user_id, w.target_id, w.target_type, w.memo, w.register_date, w.register_user, "
@@ -43,10 +45,14 @@ public class SES_AI_T_WATCH_JOB_PERSONLot extends EntityLotBase<SES_AI_T_WATCH_J
           + "p.age AS person_age, p.gender AS person_gender, p.start_date AS person_start_date, "
           + "p.office_availability AS person_office_availability, p.unit_price AS "
           + "person_unit_price, "
-          + "p.place AS person_place, p.area AS person_area "
+          + "p.place AS person_place, p.area AS person_area, "
+          + "s.file_id AS skillsheet_file_id, s.file_name AS skillsheet_file_name, "
+          + "s.file_content_summary AS skillsheet_file_content_summary "
           + "FROM SES_AI_T_WATCH w "
           + "LEFT JOIN SES_AI_T_JOB j ON w.target_id = j.job_id AND w.target_type = 'JOB' "
           + "LEFT JOIN SES_AI_T_PERSON p ON w.target_id = p.person_id AND w.target_type = 'PERSON' "
+          + "LEFT JOIN SES_AI_T_SKILLSHEET s "
+          + "ON w.target_id = s.file_id AND w.target_type = 'SKILLSHEET' "
           + "ORDER BY w.register_date DESC ";
 
   @Override
@@ -144,6 +150,11 @@ public class SES_AI_T_WATCH_JOB_PERSONLot extends EntityLotBase<SES_AI_T_WATCH_J
         personUnitPriceVal == null ? Money.empty() : new Money(personUnitPriceVal));
     entity.setPersonPlace(resultSet.getString("person_place"));
     entity.setPersonArea(resultSet.getString("person_area"));
+
+    // SES_AI_T_SKILLSHEET のフィールド（SKILLSHEET の行だけ結合。結合できない行は NULL）
+    entity.setSkillSheetFileId(resultSet.getString("skillsheet_file_id"));
+    entity.setSkillSheetFileName(resultSet.getString("skillsheet_file_name"));
+    entity.setSkillSheetFileContentSummary(resultSet.getString("skillsheet_file_content_summary"));
 
     return entity;
   }

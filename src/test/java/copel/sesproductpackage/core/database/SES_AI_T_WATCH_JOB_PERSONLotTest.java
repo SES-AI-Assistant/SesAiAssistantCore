@@ -18,6 +18,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -58,7 +60,10 @@ class SES_AI_T_WATCH_JOB_PERSONLotTest {
     "person_office_availability",
     "person_unit_price",
     "person_place",
-    "person_area"
+    "person_area",
+    "skillsheet_file_id",
+    "skillsheet_file_name",
+    "skillsheet_file_content_summary"
   };
 
   /**
@@ -100,12 +105,46 @@ class SES_AI_T_WATCH_JOB_PERSONLotTest {
             5,
             new BigDecimal(500_000),
             "大阪",
-            "関西")
+            "関西",
+            null,
+            null,
+            null)
         .row(
             "U002", "J002", null, null, null, "U000", null, TENANT_ID, null, null, null, null, null,
             null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-            null, null, null)
+            null, null, null, null, null, null)
         .build();
+  }
+
+  /**
+   * スキルシートのウォッチの行を1件持つ結果セットを作る。案件と要員の項目は NULL とし、スキルシートの項目だけを指定の値にする。
+   *
+   * @param fileId スキルシートのファイルID。結合できない場合は null
+   * @param fileName ファイル名
+   * @param summary 要約
+   * @return 1行の結果セット
+   * @throws SQLException 結果セットの作成中に例外が起きた場合
+   */
+  private static ResultSet skillSheetRow(
+      final String fileId, final String fileName, final String summary) throws SQLException {
+    List<Object> values =
+        new ArrayList<>(
+            List.of(
+                "U001",
+                "S001",
+                "SKILLSHEET",
+                "メモ",
+                "2026-01-15 10:00:00",
+                "U000",
+                "2026-02-15 10:00:00",
+                TENANT_ID));
+    for (int i = 0; i < 22; i++) {
+      values.add(null);
+    }
+    values.add(fileId);
+    values.add(fileName);
+    values.add(summary);
+    return MockResultSetBuilder.builder().columns(COLUMNS).row(values.toArray()).build();
   }
 
   @Nested
@@ -184,10 +223,55 @@ class SES_AI_T_WATCH_JOB_PERSONLotTest {
         assertThat(lot.get(1).getJobUnitPrice().isEmpty()).isTrue();
         assertThat(lot.get(1).getPersonGender()).isNull();
       }
+
+      /**
+       * スキルシートのウォッチが結合できた場合に、ファイル名と要約を読み込むことを確かめる。 一覧カードは要約の全文を表示するため、切り詰めずに読み込む。
+       *
+       * @given 件数が 1 件、SELECT の結果が参照先のスキルシートが存在する SKILLSHEET の行 1 行、ファイル名 "経歴書.pdf"、要約
+       *     "Java開発経験10年"
+       * @when selectByUserIdPaged を接続、テナントID "T001"、ユーザーID "U001"、ページ 1、サイズ 10 で実行する
+       * @then 対象種別 SKILLSHEET、ファイル名 "経歴書.pdf"、要約 "Java開発経験10年" を持つ1件の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void スキルシートが結合できた場合_ファイル名と要約を含む1件の一覧を返す(final Connection connection) throws SQLException {
+        stubCountAndRows(connection, 1L, skillSheetRow("S001", "経歴書.pdf", "Java開発経験10年"));
+        SES_AI_T_WATCH_JOB_PERSONLot lot = new SES_AI_T_WATCH_JOB_PERSONLot();
+
+        lot.selectByUserIdPaged(connection, TENANT_ID, "U001", 1, 10);
+
+        assertThat(lot.get(0).getTargetType()).isEqualTo(TargetType.SKILLSHEET);
+        assertThat(lot.get(0).hasSkillSheetInfo()).isTrue();
+        assertThat(lot.get(0).getSkillSheetFileName()).isEqualTo("経歴書.pdf");
+        assertThat(lot.get(0).getSkillSheetFileContentSummary()).isEqualTo("Java開発経験10年");
+      }
     }
 
     @Nested
     class 異常系 {
+
+      /**
+       * スキルシートが削除済みで結合できない場合に、ファイル名と要約を NULL のままにすることを確かめる。 ウォッチの行を一覧から消さず、共通項目だけを表示する。
+       *
+       * @given 件数が 1 件、SELECT の結果が参照先のスキルシートが無い SKILLSHEET の行 1 行、結合先の項目はすべて NULL
+       * @when selectByUserIdPaged を接続、テナントID "T001"、ユーザーID "U001"、ページ 1、サイズ 10 で実行する
+       * @then 対象種別 SKILLSHEET、ファイル名と要約が null、結合の判定が false の1件の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void スキルシートが削除済みで結合できない場合_ファイル名と要約がnullの1件の一覧を返す(final Connection connection)
+          throws SQLException {
+        stubCountAndRows(connection, 1L, skillSheetRow(null, null, null));
+        SES_AI_T_WATCH_JOB_PERSONLot lot = new SES_AI_T_WATCH_JOB_PERSONLot();
+
+        lot.selectByUserIdPaged(connection, TENANT_ID, "U001", 1, 10);
+
+        assertThat(lot.size()).isEqualTo(1);
+        assertThat(lot.get(0).getTargetType()).isEqualTo(TargetType.SKILLSHEET);
+        assertThat(lot.get(0).hasSkillSheetInfo()).isFalse();
+        assertThat(lot.get(0).getSkillSheetFileName()).isNull();
+        assertThat(lot.get(0).getSkillSheetFileContentSummary()).isNull();
+      }
 
       /**
        * DB 接続が null の場合に検索を拒否することを確かめる。 接続が無いまま件数を数えられない。
@@ -270,6 +354,30 @@ class SES_AI_T_WATCH_JOB_PERSONLotTest {
 
         verify(connection).prepareStatement(contains("j.tenant_id = w.tenant_id"));
         verify(connection).prepareStatement(contains("p.tenant_id = w.tenant_id"));
+        verify(connection).prepareStatement(contains("s.tenant_id = w.tenant_id"));
+      }
+
+      /**
+       * スキルシートの結合条件が、SKILLSHEET の行だけに限られていることを確かめる。 案件や要員の行に、スキルシートの情報を混ぜない。
+       *
+       * @given 件数が 0 件
+       * @when selectByUserIdPaged を接続、テナントID "T001"、ユーザーID "U001" で実行する
+       * @then 件数の検索の SQL に、スキルシートの結合が target_type が 'SKILLSHEET' の条件と file_id の一致で書かれている
+       */
+      @MockDbConnection
+      @Test
+      void 結合する場合_スキルシートはSKILLSHEETの行だけを結合したSQLを送信する(final Connection connection)
+          throws SQLException {
+        PreparedStatement countStatement = mock(PreparedStatement.class);
+        when(countStatement.executeQuery())
+            .thenReturn(MockResultSetBuilder.builder().columns("cnt").row(0L).build());
+        when(connection.prepareStatement(contains("COUNT(*)"))).thenReturn(countStatement);
+
+        new SES_AI_T_WATCH_JOB_PERSONLot()
+            .selectByUserIdPaged(connection, TENANT_ID, "U001", 1, 10);
+
+        verify(connection).prepareStatement(contains("LEFT JOIN SES_AI_T_SKILLSHEET s ON"));
+        verify(connection).prepareStatement(contains("w.target_type = 'SKILLSHEET'"));
       }
     }
   }
