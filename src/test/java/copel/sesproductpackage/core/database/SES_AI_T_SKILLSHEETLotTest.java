@@ -657,6 +657,225 @@ class SES_AI_T_SKILLSHEETLotTest {
     }
   }
 
+  @Nested
+  class selectUnlinkedBySender {
+
+    /** 検索の下限の時刻。要員登録時の現在時刻から3分前の時刻を表す。 */
+    private static final String SINCE_TEXT = "2026-01-15 11:57:00";
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 同じ送信者のスキルシートが2件あるとき、登録日時の新しい順に2件返すことを確かめる。 直前に届いたスキルシートを優先して要員に紐づけるため、新しい順が必要である。
+       *
+       * @given 送信者 "G001" と "S001" のスキルシート "F002" と "F001" が検索結果に2行あり、"F002" の登録日時が新しい
+       * @when selectUnlinkedBySender をテナント "T001"、除外する送信元 "WEBAPP"、下限 11時57分で実行する
+       * @then ファイルID "F002"、"F001" の順に2件の一覧を返し、登録日時の降順の SQL を準備する
+       */
+      @MockDbConnection
+      @Test
+      void 同じ送信者のスキルシートが2件ある場合_登録日時の新しい順に2件を返す(final Connection connection) throws SQLException {
+        ResultSet rows =
+            MockResultSetBuilder.builder()
+                .columns(COLUMNS)
+                .row(
+                    "G001",
+                    "S001",
+                    "送信者",
+                    "F002",
+                    "skill2.xlsx",
+                    "原文",
+                    "要約",
+                    "2026-01-15 11:58:00",
+                    "U001",
+                    "2026-02-15 10:00:00",
+                    TENANT_ID)
+                .row(
+                    "G001",
+                    "S001",
+                    "送信者",
+                    "F001",
+                    "skill1.xlsx",
+                    "原文",
+                    "要約",
+                    "2026-01-15 11:57:30",
+                    "U001",
+                    "2026-02-15 10:00:00",
+                    TENANT_ID)
+                .build();
+        JdbcMocks.stubQuery(connection, rows);
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "G001",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        assertThat(lot).extracting(SES_AI_T_SKILLSHEET::getFileId).containsExactly("F002", "F001");
+        verify(connection).prepareStatement(contains("ORDER BY s.register_date DESC"));
+      }
+    }
+
+    @Nested
+    class 異常系 {
+
+      /**
+       * 送信者IDが一致しない場合に、送信元グループと送信者IDの両方を条件にした検索で空の一覧を返すことを確かめる。
+       * 別の送信者のスキルシートを同じ要員に紐づけると、別人の資料になるためである。
+       *
+       * @given 送信元 "G001" で送信者IDが "S002" のスキルシートだけがあり、検索結果が 0 行
+       * @when selectUnlinkedBySender を送信者ID "S001" で実行する
+       * @then 送信元グループと送信者IDの両方のバインド値を設定し、空の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void 送信者IDが一致しない場合_両方の条件を付けた検索で空の一覧を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement =
+            JdbcMocks.stubQuery(
+                connection, MockResultSetBuilder.builder().columns(COLUMNS).build());
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "G001",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        verify(connection).prepareStatement(contains("s.from_group = ? AND s.from_id = ?"));
+        verify(statement).setString(1, "G001");
+        verify(statement).setString(2, "S001");
+        assertThat(lot).isEmpty();
+      }
+
+      /**
+       * 画面登録のスキルシートを表す送信元 "WEBAPP" を除外する条件をバインドすることを確かめる。
+       * 画面登録のスキルシートは送信者IDがログインユーザーのIDのため、メールの送信者と一致しうる。
+       *
+       * @given 送信元 "WEBAPP"、送信者IDが "S001" のスキルシートが検索条件に一致し、検索結果が 0 行
+       * @when selectUnlinkedBySender を除外する送信元 "WEBAPP" で実行する
+       * @then 送信元グループが "WEBAPP" 以外の条件を含むSQLを準備し、3番目のバインド値に "WEBAPP" を渡して空の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void 画面登録の送信元が一致する場合_除外の条件に送信元を渡して空の一覧を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement =
+            JdbcMocks.stubQuery(
+                connection, MockResultSetBuilder.builder().columns(COLUMNS).build());
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "WEBAPP",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        verify(connection).prepareStatement(contains("s.from_group <> ?"));
+        verify(statement).setString(3, "WEBAPP");
+        assertThat(lot).isEmpty();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 登録日時の下限を11時57分にした検索で、下限の時刻を登録日時の条件に渡すことを確かめる。 要員登録時は現在時刻の3分前より後に登録されたスキルシートだけを対象にする仕様である。
+       *
+       * @given 下限の時刻が 2026年1月15日 11時57分、検索結果が 0 行
+       * @when selectUnlinkedBySender を下限 11時57分で実行する
+       * @then 4番目のバインド値に 11時57分の時刻を渡し、登録日時の条件 "s.register_date >= ?" を含むSQLで空の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void 登録日時の下限が11時57分の場合_下限の時刻を条件に渡して空の一覧を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement =
+            JdbcMocks.stubQuery(
+                connection, MockResultSetBuilder.builder().columns(COLUMNS).build());
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "G001",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        verify(connection).prepareStatement(contains("s.register_date >= ?"));
+        verify(statement).setTimestamp(4, new OriginalDateTime(SINCE_TEXT).toTimestamp());
+        assertThat(lot).isEmpty();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * 別テナントに同じ送信者のスキルシートがあっても、自テナントの条件で検索することを確かめる。 他テナントのスキルシートを要員に紐づけるとデータ漏洩になるためである。
+       *
+       * @given 別テナント "T002" に同じ送信者のスキルシートがあり、テナント "T001" の検索結果が 0 行
+       * @when selectUnlinkedBySender をテナント "T001" で実行する
+       * @then SQL に "s.tenant_id = ?" の条件を含め、最後のバインド値に "T001" を渡して空の一覧を返す
+       */
+      @MockDbConnection
+      @Test
+      void テナントIDがT001の場合_テナントの条件を最後に付けて空の一覧を返す(final Connection connection) throws SQLException {
+        PreparedStatement statement =
+            JdbcMocks.stubQuery(
+                connection, MockResultSetBuilder.builder().columns(COLUMNS).build());
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "G001",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        verify(connection).prepareStatement(contains("s.tenant_id = ?"));
+        verify(statement).setString(5, TENANT_ID);
+        assertThat(lot).isEmpty();
+      }
+
+      /**
+       * 紐づけ済みの要員を除く結合の条件に、要員のテナントを含めることを確かめる。 同じ file_id でも別テナントの要員は除かないため、結合の条件にテナントを入れる。
+       *
+       * @given 同じテナントの要員に紐づき済みの "F001" と、紐づいていない "F002" があり、検索結果が "F002" の1行
+       * @when selectUnlinkedBySender をテナント "T001" で実行する
+       * @then 要員との結合の条件に同じテナントの比較を含み、未紐づけの条件 "p.person_id IS NULL" を含むSQLで "F002" の1件を返す
+       */
+      @MockDbConnection
+      @Test
+      void 紐づけ済みの要員がある場合_結合にテナントの条件を含むSQLで未紐づけの1件を返す(final Connection connection)
+          throws SQLException {
+        JdbcMocks.stubQuery(connection, oneRow("F002", TENANT_ID));
+        SES_AI_T_SKILLSHEETLot lot = new SES_AI_T_SKILLSHEETLot();
+
+        lot.selectUnlinkedBySender(
+            connection,
+            TENANT_ID,
+            "G001",
+            "S001",
+            SES_AI_T_SKILLSHEET.FROM_GROUP_WEBAPP,
+            new OriginalDateTime(SINCE_TEXT));
+
+        verify(connection)
+            .prepareStatement(contains("ON (p.file_id = s.file_id) AND p.tenant_id = s.tenant_id"));
+        verify(connection).prepareStatement(contains("p.person_id IS NULL"));
+        assertThat(lot).extracting(SES_AI_T_SKILLSHEET::getFileId).containsExactly("F002");
+      }
+    }
+  }
+
   /**
    * ファイルIDを持つスキルシートを生成する。
    *

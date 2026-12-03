@@ -19,6 +19,14 @@ import lombok.ToString;
 @ToString(callSuper = true)
 public class SES_AI_T_SKILLSHEET extends SesAiTableEntityBase {
 
+  /**
+   * 画面登録のスキルシートを表す送信元グループ（from_group）.
+   *
+   * <p>画面から登録したスキルシートは from_group をこの値にし、from_id にはログインユーザーのIDを入れる。 メールや LINE
+   * の送信者のスキルシートと取り違えないよう、要員への紐づけの候補から外す。
+   */
+  public static final String FROM_GROUP_WEBAPP = "WEBAPP";
+
   public SES_AI_T_SKILLSHEET(String tenantId) {
     super(tenantId);
   }
