@@ -232,7 +232,7 @@ UT（モックで分岐を網羅する）と役割を分け、IT1 は「DB・AWS
 
 ```
 各リポジトリ src/it/java の *IT クラス ──使う──▶ nectar-it-support
-   （ケースと、そのモジュール固有の設定だけ）       ├─ ItEnvironment   : 1つのコンテナ（PostgreSQL + pgvector と moto: S3・SSM・DynamoDB・SQS）を起動する
+   （ケースと、そのモジュール固有の設定だけ）       ├─ ItEnvironment   : 1つのコンテナ（PostgreSQL + pgvector と moto: S3・SSM・DynamoDB・SQS・Cognito ユーザープール）を起動する
                                                      ├─ ItLogRecorder   : ケースごとにアプリのログと、アプリが実行した SQL を記録し、想定外の WARN 以上を失敗にする
                                                      ├─ ItDocumentWriter: テスト項目書（Markdown）と実行結果（HTML・Markdown）を出力する
                                                      └─ StatementLog    : PostgreSQL のログから、バインド値を埋めた SQL を取り出す

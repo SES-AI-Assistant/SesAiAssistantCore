@@ -36,6 +36,15 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDeleteUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminGetUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.CreateUserPoolRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.ListUsersRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.MessageActionType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.UserNotFoundException;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.UserType;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
@@ -82,6 +91,9 @@ public final class ItEnvironment {
   /** SQS の本文を読むための ObjectMapper です. */
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
+  /** moto に作る Cognito のユーザープールの名前です。IT 環境ごとに1つ作ります. */
+  private static final String USER_POOL_NAME = "nectar-it-user-pool";
+
   /** コンテナです. */
   private final GenericContainer<?> container;
 
@@ -93,6 +105,12 @@ public final class ItEnvironment {
 
   /** 初期データの投入と確認に使う DynamoDB クライアントです. */
   private final DynamoDbClient dynamoDb;
+
+  /** 初期データの投入と確認に使う Cognito（moto のユーザープール）のクライアントです. */
+  private final CognitoIdentityProviderClient cognitoIdp;
+
+  /** 作成した Cognito のユーザープールのIDです。Web API が環境変数 COGNITO_USER_POOL_ID で使う値と同じ役割を持ちます. */
+  private final String cognitoUserPoolId;
 
   /** キュー名から URL への対応です. */
   private final Map<String, String> queueUrls;
@@ -181,6 +199,18 @@ public final class ItEnvironment {
             .region(Region.AP_NORTHEAST_1)
             .credentialsProvider(credentials)
             .build();
+    this.cognitoIdp =
+        CognitoIdentityProviderClient.builder()
+            .endpointOverride(URI.create(this.endpoint))
+            .region(Region.AP_NORTHEAST_1)
+            .credentialsProvider(credentials)
+            .build();
+    // Web API は本番と同じく、ユーザープールのIDを設定値として受け取る。IT 環境ではここで作ったプールのIDを渡す
+    this.cognitoUserPoolId =
+        this.cognitoIdp
+            .createUserPool(CreateUserPoolRequest.builder().poolName(USER_POOL_NAME).build())
+            .userPool()
+            .id();
     this.dynamoTables = List.copyOf(builder.dynamoTables);
     this.truncateTables = List.copyOf(builder.truncateTables);
 
@@ -256,6 +286,73 @@ public final class ItEnvironment {
         // 初回はテーブルが無い
       }
       this.dynamoDb.createTable(table.toCreateRequest());
+    }
+
+    // 前のテストのユーザーを消す。ユーザーの有無を次のテストで確かめるため、先に一覧を読み切ってから消す
+    List<UserType> users =
+        this.cognitoIdp
+            .listUsersPaginator(
+                ListUsersRequest.builder().userPoolId(this.cognitoUserPoolId).build())
+            .users()
+            .stream()
+            .toList();
+    for (UserType user : users) {
+      this.cognitoIdp.adminDeleteUser(
+          AdminDeleteUserRequest.builder()
+              .userPoolId(this.cognitoUserPoolId)
+              .username(user.username())
+              .build());
+    }
+  }
+
+  /**
+   * Cognito のユーザープールのIDを返します。Web API の Cognito の管理クライアントに、本番の環境変数の代わりに渡します.
+   *
+   * @return ユーザープールのID
+   */
+  public String cognitoUserPoolId() {
+    return this.cognitoUserPoolId;
+  }
+
+  /**
+   * moto の Cognito を操作するクライアントを返します。Web API の Cognito の管理クライアントに渡します.
+   *
+   * @return コンテナの moto に接続した Cognito のクライアント
+   */
+  public CognitoIdentityProviderClient cognitoIdp() {
+    return this.cognitoIdp;
+  }
+
+  /**
+   * ユーザープールにユーザーを作ります。招待メールは送らず、ユーザー名をそのまま使います.
+   *
+   * @param username ユーザー名（Web API では利用者IDに当たります）
+   */
+  public void createCognitoUser(final String username) {
+    this.cognitoIdp.adminCreateUser(
+        AdminCreateUserRequest.builder()
+            .userPoolId(this.cognitoUserPoolId)
+            .username(username)
+            .messageAction(MessageActionType.SUPPRESS)
+            .build());
+  }
+
+  /**
+   * ユーザープールに指定のユーザーがいるかを返します.
+   *
+   * @param username ユーザー名
+   * @return いる場合は true、いない場合は false
+   */
+  public boolean cognitoUserExists(final String username) {
+    try {
+      this.cognitoIdp.adminGetUser(
+          AdminGetUserRequest.builder()
+              .userPoolId(this.cognitoUserPoolId)
+              .username(username)
+              .build());
+      return true;
+    } catch (UserNotFoundException e) {
+      return false;
     }
   }
 
