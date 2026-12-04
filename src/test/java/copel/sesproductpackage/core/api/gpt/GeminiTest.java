@@ -47,6 +47,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1323,10 +1325,13 @@ class GeminiTest {
         useOpener(conn);
         NoulQuestion person = NoulQuestion.of("person_1", "条件を満たすか");
 
-        DecisionResult result = new Gemini("key").decide("共有の入力", List.of(person));
+        DecisionResult result;
+        try (AutoCloseable frozen = clockAt(() -> 0L)) {
+          result = new Gemini("key").decide("共有の入力", List.of(person));
+        }
 
         verify(conn).setConnectTimeout(5000);
-        verify(conn).setReadTimeout(60000);
+        verify(conn).setReadTimeout(25000);
         assertThat(result.answerOf(person).getProbability()).isEqualTo(0.97);
       }
 
@@ -1779,6 +1784,30 @@ class GeminiTest {
       }
 
       /**
+       * 判定の本文が少しずつ届き続けて応答全体の期限を超える場合に、期限超過の例外を投げて再試行しないことを確かめる。 判定の応答が止まると業務の処理が Lambda
+       * の上限まで止まるため、本文を読むたびに期限を確かめる仕様である。
+       *
+       * @given 判定 API が 200 を返し、本文が3回に分けて読まれ、期限の時計が1回ごとに10000ミリ秒進む
+       * @when decide を入力 "共有の入力" と Yes/No の質問 person_1 で実行する
+       * @then SocketTimeoutException を投げ、判定 API への接続を1回だけ開く
+       */
+      @Test
+      void 本文が少しずつ届いて期限を超える場合_SocketTimeoutExceptionを投げる() throws Exception {
+        HttpURLConnection conn = connection(200, "x".repeat(20_000), new ByteArrayOutputStream());
+        Gemini.ConnectionOpener opener = useOpener(conn);
+        List<NoulQuestion> questions = List.of(NoulQuestion.of("person_1", "条件を満たすか"));
+        AtomicInteger calls = new AtomicInteger();
+        LongSupplier clock = () -> calls.getAndIncrement() * 10_000L * 1_000_000L;
+
+        try (AutoCloseable replaced = clockAt(clock)) {
+          assertThatThrownBy(() -> new Gemini("key").decide("共有の入力", questions))
+              .isInstanceOf(SocketTimeoutException.class);
+        }
+
+        verify(opener, times(1)).open(DECISION_URL);
+      }
+
+      /**
        * 応答の本文が JSON でない場合に、入出力の例外を投げることを確かめる。 応答を読めない判定は回答を組み立てられないため、失敗として伝える仕様を守る。
        *
        * @given 判定 API が 200 を返し、本文が JSON でない文字列
@@ -2059,6 +2088,30 @@ class GeminiTest {
     class 境界値 {
 
       /**
+       * 判定の期限の残りが10000ミリ秒の場合に、読み取りのタイムアウトを残り時間に合わせることを確かめる。 残りの期限を超えて読むと、応答全体の期限を守れないためである。
+       *
+       * @given 送信の時計が開始時点で0、その後の時計が15000ミリ秒で、判定 API が person_1 の回答を返す
+       * @when decide を入力 "共有の入力" と Yes/No の質問 person_1 で実行する
+       * @then 読み取りのタイムアウトに 10000 を設定し、確率 0.97 の回答を返す
+       */
+      @Test
+      void 期限の残りが10000ミリ秒の場合_読み取りのタイムアウトを10000にして回答を返す() throws Exception {
+        HttpURLConnection conn = connection(200, DECISION_OK, new ByteArrayOutputStream());
+        useOpener(conn);
+        NoulQuestion person = NoulQuestion.of("person_1", "条件を満たすか");
+        AtomicInteger calls = new AtomicInteger();
+        LongSupplier clock = () -> calls.getAndIncrement() == 0 ? 0L : 15_000L * 1_000_000L;
+
+        DecisionResult result;
+        try (AutoCloseable replaced = clockAt(clock)) {
+          result = new Gemini("key").decide("共有の入力", List.of(person));
+        }
+
+        verify(conn).setReadTimeout(10_000);
+        assertThat(result.answerOf(person).getProbability()).isEqualTo(0.97);
+      }
+
+      /**
        * 質問が1件の場合に、その1件の回答を返すことを確かめる。 質問数の下限ちょうどの判定を通す仕様を守る。
        *
        * @given 判定 API が person_1 の回答を返す、Yes/No の質問が1件
@@ -2248,6 +2301,18 @@ class GeminiTest {
       when(conn.getErrorStream()).thenReturn(bytes(body));
     }
     return conn;
+  }
+
+  /**
+   * 応答全体の期限を測る時計を差し替え、テストの後に元へ戻す.
+   *
+   * @param clock 期限の判定に使う時計（ナノ秒）
+   * @return 元に戻す処理
+   */
+  private static AutoCloseable clockAt(final LongSupplier clock) {
+    LongSupplier original = HttpTimeout.nanoClock;
+    HttpTimeout.nanoClock = clock;
+    return () -> HttpTimeout.nanoClock = original;
   }
 
   /**

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import copel.sesproductpackage.core.database.SES_AI_API_USAGE_HISTORY;
 import copel.sesproductpackage.core.database.SES_AI_API_USAGE_HISTORY.ApiType;
 import copel.sesproductpackage.core.database.SES_AI_API_USAGE_HISTORY.Provider;
+import copel.sesproductpackage.core.unit.ProcessingDeadline;
 import copel.sesproductpackage.core.util.ObjectMapperFactory;
 import copel.sesproductpackage.core.util.Properties;
 import java.io.BufferedReader;
@@ -133,7 +134,10 @@ public class OpenAI implements Transformer {
       return null;
     }
 
-    return executeWithRetry(() -> embeddingInternal(inputString), "【OpenAI】エンベディング処理でIO例外が発生しました");
+    // 再試行を含む1回の呼び出しで、期限を1つだけ作って共有する
+    ProcessingDeadline deadline = HttpTimeout.DEFAULT.startDeadline();
+    return executeWithRetry(
+        () -> embeddingInternal(inputString, deadline), "【OpenAI】エンベディング処理でIO例外が発生しました", deadline);
   }
 
   /**
@@ -141,13 +145,17 @@ public class OpenAI implements Transformer {
    *
    * <p>embedding と質問応答の両方で同じ再試行の手順を使うため、ここにまとめる。 IOException は、再試行の後で呼び出し元へ元の例外のまま投げる。
    *
+   * <p>再試行の全体で、呼び出し元が作った1つの期限を共有する。
+   *
    * @param <T> 処理の戻り値の型
    * @param call 再試行の対象にする処理
    * @param ioErrorMessage IOException を RuntimeException に包むときのメッセージ
+   * @param deadline 再試行の全体で共有する期限
    * @return 処理の結果
    * @throws IOException 処理が IOException を投げた場合
    */
-  private <T> T executeWithRetry(final IoCall<T> call, final String ioErrorMessage)
+  private <T> T executeWithRetry(
+      final IoCall<T> call, final String ioErrorMessage, final ProcessingDeadline deadline)
       throws IOException {
     try {
       return ApiRetryHelper.executeWithRetry(
@@ -157,7 +165,8 @@ public class OpenAI implements Transformer {
             } catch (IOException e) {
               throw new RuntimeException(ioErrorMessage, e);
             }
-          });
+          },
+          deadline);
     } catch (RuntimeException e) {
       if (e.getCause() instanceof IOException) {
         throw (IOException) e.getCause();
@@ -176,11 +185,12 @@ public class OpenAI implements Transformer {
    * @throws IOException IO例外
    * @throws RuntimeException API例外
    */
-  private float[] embeddingInternal(final String inputString) throws IOException, RuntimeException {
+  private float[] embeddingInternal(final String inputString, final ProcessingDeadline deadline)
+      throws IOException, RuntimeException {
     log.info("【OpenAI】{}文字のエンベディング処理を実行しました", inputString.length());
     OpenAiEmbeddingRequest embeddingRequest =
         new OpenAiEmbeddingRequest(inputString, EMBEDDING_MODEL, "float", "SesAiAssitantCore");
-    String response = postJson(EMBEDDING_API_URL, embeddingRequest);
+    String response = postJson(EMBEDDING_API_URL, embeddingRequest, deadline);
     OpenAiEmbeddingResponse embeddingResponse =
         ObjectMapperFactory.OBJECT_MAPPER.readValue(response, OpenAiEmbeddingResponse.class);
 
@@ -231,9 +241,13 @@ public class OpenAI implements Transformer {
         new OpenAiChatCompletionRequest(
             this.completionModel, List.of(userMessage), temperature, null);
     // 429 と 503 は一時的なエラーのため、embedding と同じく再試行する。使用履歴は成功した1回分だけ登録する
+    // 再試行を含む1回の呼び出しで、期限を1つだけ作って共有する
+    ProcessingDeadline deadline = HttpTimeout.DEFAULT.startDeadline();
     String response =
         executeWithRetry(
-            () -> postJson(COMPLETION_API_URL, chatRequest), "【OpenAI】質問応答処理でIO例外が発生しました");
+            () -> postJson(COMPLETION_API_URL, chatRequest, deadline),
+            "【OpenAI】質問応答処理でIO例外が発生しました",
+            deadline);
     OpenAiChatCompletionResponse chatResponse =
         ObjectMapperFactory.OBJECT_MAPPER.readValue(response, OpenAiChatCompletionResponse.class);
     String resultText =
@@ -262,20 +276,24 @@ public class OpenAI implements Transformer {
    * 正常応答（200）と想定外のコードは何もしない。上記以外のエラー応答は、要約と OpenAI の本文を含む {@link
    * ApiRetryHelper.HttpStatusException} を投げる（再試行の判定は状態コードで行う）。
    *
-   * <p>接続と読み取りには {@link HttpTimeout#DEFAULT} を設定する。タイムアウトした場合は {@link
-   * java.net.SocketTimeoutException} をそのまま投げ、再試行はしない（再試行の対象は状態コードが 429 と 503 の場合だけ）。
+   * <p>接続のタイムアウトを設定する。読み取りは残り時間と 60 秒の小さい方で行い、本文は1行読むたびに期限を確かめる。 期限は呼び出し元が作って渡したものを使い、再試行の全体で共有する。
+   * 期限を超えた場合は {@link java.net.SocketTimeoutException} をそのまま投げ、再試行はしない（再試行の対象は状態コードが 429 と 503
+   * の場合だけ）。
    *
    * <p>接続は、正常応答・エラー応答・例外のどの経路でも、最後に1回だけ閉じる。 接続を開けなかった場合は、閉じる対象がないため何もしない。
    *
    * @param endpoint 送信先の URL
    * @param requestBody JSON に変換して送信する値
+   * @param deadline 応答全体の期限（再試行の全体で共有する）
    * @return 応答本文
-   * @throws IOException 入出力（ファイル・ストリーム）の操作に失敗した場合
+   * @throws IOException 入出力（ファイル・ストリーム）の操作に失敗した場合、または応答全体の期限を超えた場合
    */
-  private String postJson(final String endpoint, final Object requestBody) throws IOException {
+  private String postJson(
+      final String endpoint, final Object requestBody, final ProcessingDeadline deadline)
+      throws IOException {
     HttpURLConnection conn = connectionOpener.open(endpoint);
     try {
-      HttpTimeout.DEFAULT.applyTo(conn);
+      HttpTimeout.DEFAULT.applyConnectTo(conn);
       conn.setRequestMethod("POST");
       conn.setRequestProperty("Content-Type", "application/json");
       conn.setRequestProperty("Authorization", "Bearer " + this.apiKey);
@@ -287,6 +305,8 @@ public class OpenAI implements Transformer {
         os.write(input, 0, input.length);
       }
 
+      // 応答を待つ前に、読み取りのタイムアウトを残り時間に合わせる
+      HttpTimeout.DEFAULT.applyReadTo(conn, deadline);
       int responseCode = conn.getResponseCode();
       String summary;
       switch (responseCode) {
@@ -329,6 +349,8 @@ public class OpenAI implements Transformer {
         String line;
         while ((line = br.readLine()) != null) {
           response.append(line);
+          // 1行読むたびに期限を確かめ、少しずつ届き続ける応答を打ち切る
+          HttpTimeout.DEFAULT.requireRemainingMillis(deadline);
         }
       }
       return response.toString();
