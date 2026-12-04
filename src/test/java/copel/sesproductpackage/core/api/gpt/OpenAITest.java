@@ -20,6 +20,8 @@ import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -186,18 +188,19 @@ class OpenAITest {
       /**
        * 埋め込みを要求する接続に、接続と読み取りのタイムアウトを設定することを確かめる。 応答が止まった呼び出しを、無期限に待たずに打ち切る仕様である。
        *
-       * @given 応答の埋め込みが 0.5 と 0.25 である HTTP 接続のモックがある
+       * @given 応答の埋め込みが 0.5 と 0.25 である HTTP 接続のモックがある、時計が進まない
        * @when embedding を "文字列" で呼び出す
-       * @then 接続のタイムアウトに 5000、読み取りのタイムアウトに 60000 を設定し、0.5 と 0.25 を要素に持つベクトルを返す
+       * @then 接続のタイムアウトに 5000、読み取りのタイムアウトに残り時間の 25000 を設定し、0.5 と 0.25 を要素に持つベクトルを返す
        */
       @Test
       void 埋め込みを要求する場合_接続と読み取りのタイムアウトを設定してベクトルを返す() throws Exception {
         HttpURLConnection conn = okEmbedding();
-        try (AutoCloseable opened = open(conn)) {
+        try (AutoCloseable frozen = clockAt(() -> 0L);
+            AutoCloseable opened = open(conn)) {
           assertThat(new OpenAI("key").embedding("文字列")).containsExactly(0.5f, 0.25f);
         }
         verify(conn).setConnectTimeout(5000);
-        verify(conn).setReadTimeout(60000);
+        verify(conn).setReadTimeout(25000);
       }
     }
 
@@ -345,18 +348,19 @@ class OpenAITest {
       /**
        * 質問を送る接続に、接続と読み取りのタイムアウトを設定することを確かめる。 応答が止まった呼び出しを、無期限に待たずに打ち切る仕様である。
        *
-       * @given 応答の回答が "はい" である HTTP 接続のモックがある
+       * @given 応答の回答が "はい" である HTTP 接続のモックがある、時計が進まない
        * @when generate を "質問" で呼び出す
-       * @then 接続のタイムアウトに 5000、読み取りのタイムアウトに 60000 を設定し、回答 "はい" を返す
+       * @then 接続のタイムアウトに 5000、読み取りのタイムアウトに残り時間の 25000 を設定し、回答 "はい" を返す
        */
       @Test
       void 質問を送る場合_接続と読み取りのタイムアウトを設定して回答を返す() throws Exception {
         HttpURLConnection conn = okChat(new ByteArrayOutputStream());
-        try (AutoCloseable opened = open(conn)) {
+        try (AutoCloseable frozen = clockAt(() -> 0L);
+            AutoCloseable opened = open(conn)) {
           assertThat(new OpenAI("key").generate("質問").getAnswer()).isEqualTo("はい");
         }
         verify(conn).setConnectTimeout(5000);
-        verify(conn).setReadTimeout(60000);
+        verify(conn).setReadTimeout(25000);
       }
 
       /**
@@ -559,6 +563,28 @@ class OpenAITest {
       }
 
       /**
+       * 本文が少しずつ届き続けて応答全体の期限を超える場合に、期限超過の例外を投げて再試行しないことを確かめる。
+       * 読み取りのタイムアウトは届き続ける応答を止めないため、行ごとに期限を確かめる必要があるからである。
+       *
+       * @given 応答のステータスが200で本文が3行であり、期限の時計が1回ごとに10000ミリ秒進む
+       * @when generate を "質問" で呼び出す
+       * @then SocketTimeoutException を投げ、応答コードを1回だけ取得し、接続を1回閉じる
+       */
+      @Test
+      void 本文が少しずつ届いて期限を超える場合_SocketTimeoutExceptionを投げる() throws Exception {
+        HttpURLConnection conn = status(200, null, "a\nb\nc");
+        AtomicInteger calls = new AtomicInteger();
+        LongSupplier clock = () -> calls.getAndIncrement() * 10_000L * 1_000_000L;
+        try (AutoCloseable replaced = clockAt(clock);
+            AutoCloseable opened = open(conn)) {
+          assertThatThrownBy(() -> new OpenAI("key").generate("質問"))
+              .isInstanceOf(SocketTimeoutException.class);
+        }
+        verify(conn, times(1)).getResponseCode();
+        verify(conn, times(1)).disconnect();
+      }
+
+      /**
        * 応答が500でエラー本文がある場合に、接続を1回だけ閉じて HttpStatusException を投げることを確かめる。
        * エラー応答の途中と最後で二重に閉じず、例外の種類と状態コードも変えない仕様である。
        *
@@ -700,6 +726,25 @@ class OpenAITest {
     class 境界値 {
 
       /**
+       * 応答全体の期限の残りが10000ミリ秒の場合に、読み取りのタイムアウトを残り時間に合わせることを確かめる。 残りの期限を超えて読むと、応答全体の期限を守れないためである。
+       *
+       * @given 期限を作った時点の時計が0、その後の時計が15000ミリ秒で、応答の回答が "はい" である
+       * @when generate を "質問" で呼び出す
+       * @then 読み取りのタイムアウトに 10000 を設定し、回答 "はい" を返す
+       */
+      @Test
+      void 期限の残りが10000ミリ秒の場合_読み取りのタイムアウトを10000にして回答を返す() throws Exception {
+        HttpURLConnection conn = okChat(new ByteArrayOutputStream());
+        AtomicInteger calls = new AtomicInteger();
+        LongSupplier clock = () -> calls.getAndIncrement() == 0 ? 0L : 15_000L * 1_000_000L;
+        try (AutoCloseable replaced = clockAt(clock);
+            AutoCloseable opened = open(conn)) {
+          assertThat(new OpenAI("key").generate("質問").getAnswer()).isEqualTo("はい");
+        }
+        verify(conn).setReadTimeout(10_000);
+      }
+
+      /**
        * 応答の選択肢が無い場合に、回答が null の GptAnswer を返すことを確かめる。 選択肢が無い応答で例外を投げず、回答の無い結果として扱うことを守る。
        *
        * @given 応答の choices が空の配列である
@@ -817,6 +862,18 @@ class OpenAITest {
     OpenAI.ConnectionOpener original = OpenAI.connectionOpener;
     OpenAI.connectionOpener = endpoint -> conn;
     return () -> OpenAI.connectionOpener = original;
+  }
+
+  /**
+   * 応答全体の期限を測る時計を差し替え、テストの後に元へ戻す.
+   *
+   * @param clock 期限の判定に使う時計（ナノ秒）
+   * @return 元に戻す処理
+   */
+  private static AutoCloseable clockAt(final LongSupplier clock) {
+    LongSupplier original = HttpTimeout.nanoClock;
+    HttpTimeout.nanoClock = clock;
+    return () -> HttpTimeout.nanoClock = original;
   }
 
   /**

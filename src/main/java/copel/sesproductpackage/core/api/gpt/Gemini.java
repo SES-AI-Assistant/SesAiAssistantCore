@@ -25,6 +25,7 @@ import copel.sesproductpackage.core.api.gpt.decision.NoulQuestion;
 import copel.sesproductpackage.core.api.gpt.schema.SchemaGenerator;
 import copel.sesproductpackage.core.api.gpt.schema.entity.FallbackRetryableSchema;
 import copel.sesproductpackage.core.database.SES_AI_API_USAGE_HISTORY;
+import copel.sesproductpackage.core.unit.ProcessingDeadline;
 import copel.sesproductpackage.core.util.ObjectMapperFactory;
 import copel.sesproductpackage.core.util.Properties;
 import java.io.IOException;
@@ -535,18 +536,21 @@ public class Gemini implements Transformer {
     DecisionCall call =
         new DecisionCall(endpoint, this.apiKey, new DecisionRequest(model, input, questionBodies));
 
-    // 再試行は ApiRetryHelper に任せる。IO例外は再試行の対象外のため、一度 unchecked にして戻す
+    // 再試行は ApiRetryHelper に任せる。再試行を含む1回の判定で期限を1つだけ作って共有する。
+    // IO例外は再試行の対象外のため、一度 unchecked にして戻す
+    ProcessingDeadline deadline = HttpTimeout.DEFAULT.startDeadline();
     String responseBody;
     try {
       responseBody =
           ApiRetryHelper.executeWithRetry(
               () -> {
                 try {
-                  return call.send();
+                  return call.send(deadline);
                 } catch (IOException e) {
                   throw new UncheckedIOException(e);
                 }
-              });
+              },
+              deadline);
     } catch (UncheckedIOException e) {
       throw e.getCause();
     }
@@ -647,17 +651,18 @@ public class Gemini implements Transformer {
      * <p>エラー本文が読めない場合や JSON でない場合も、状態コードを含む例外にする。 400 のうち error.code が安全性のフィルタの値の場合だけ {@link
      * DecisionBlockedException} にする。
      *
-     * <p>接続と読み取りには {@link HttpTimeout#DEFAULT} を設定する。タイムアウトした場合は {@link
-     * java.net.SocketTimeoutException} をそのまま投げ、再試行はしない（再試行の対象は状態コードが 429 と 503 の場合だけ）。
+     * <p>接続のタイムアウトを設定し、読み取りは残り時間に合わせる。本文は読むたびに期限を確かめる。 期限は呼び出し元が作って渡したものを使い、再試行の全体で共有する。 期限を超えた場合は
+     * {@link java.net.SocketTimeoutException} をそのまま投げ、再試行はしない（再試行の対象は状態コードが 429 と 503 の場合だけ）。
      *
+     * @param deadline 応答全体の期限（再試行の全体で共有する）
      * @return 応答本文
-     * @throws IOException 入出力の操作に失敗した場合
+     * @throws IOException 入出力の操作に失敗した場合、または応答全体の期限を超えた場合
      * @throws RuntimeException 応答が 200 以外の場合（状態コードを持つ例外、またはブロックの例外）
      */
-    String send() throws IOException {
+    String send(final ProcessingDeadline deadline) throws IOException {
       HttpURLConnection conn = connectionOpener.open(endpoint);
       try {
-        HttpTimeout.DEFAULT.applyTo(conn);
+        HttpTimeout.DEFAULT.applyConnectTo(conn);
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setRequestProperty("x-goog-api-key", apiKey);
@@ -667,10 +672,12 @@ public class Gemini implements Transformer {
           os.write(payload);
         }
 
+        // 応答を待つ前に、読み取りのタイムアウトを残り時間に合わせる
+        HttpTimeout.DEFAULT.applyReadTo(conn, deadline);
         int responseCode = conn.getResponseCode();
         if (responseCode == HttpURLConnection.HTTP_OK) {
           try (InputStream in = conn.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            return new String(HttpTimeout.DEFAULT.readBody(in, deadline), StandardCharsets.UTF_8);
           }
         }
 
