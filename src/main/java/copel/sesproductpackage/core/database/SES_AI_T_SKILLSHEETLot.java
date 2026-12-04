@@ -62,6 +62,21 @@ public class SES_AI_T_SKILLSHEETLot extends EntityLotBase<SES_AI_T_SKILLSHEET> {
           + "WHERE from_group = ? AND from_id = ? AND DATE(register_date) = DATE(?) "
           + "AND tenant_id = ?";
 
+  /**
+   * 同じ送信者の、要員に紐づいていないスキルシートを登録日時の新しい順に取得するSQL（テナント条件は TenantFilterSql が付ける）.
+   *
+   * <p>要員の file_id に同じ値が無いスキルシートだけを残すため、LEFT JOIN で要員を結び、結びつく要員が無い行に絞る。 結合の条件に要員のテナントも入れ、別テナントの要員の
+   * file_id では除かないようにする。 副問い合わせを使わないのは、TenantFilterSql が括弧の中の副問い合わせを拒否するためである。
+   */
+  private static final String SELECT_UNLINKED_BY_SENDER_SQL =
+      "SELECT s.from_group, s.from_id, s.from_name, s.file_id, s.file_name, s.file_content, "
+          + "s.file_content_summary, s.register_date, s.register_user, s.ttl, s.tenant_id "
+          + "FROM SES_AI_T_SKILLSHEET s "
+          + "LEFT JOIN SES_AI_T_PERSON p ON p.file_id = s.file_id "
+          + "WHERE s.from_group = ? AND s.from_id = ? AND s.from_group <> ? "
+          + "AND s.register_date >= ? AND p.person_id IS NULL "
+          + "ORDER BY s.register_date DESC";
+
   /** コンストラクタ. */
   public SES_AI_T_SKILLSHEETLot() {
     super();
@@ -267,6 +282,45 @@ public class SES_AI_T_SKILLSHEETLot extends EntityLotBase<SES_AI_T_SKILLSHEET> {
                       : new OriginalDateTime().toTimestamp());
               stmt.setString(idx + 3, person.getTenantId());
               return idx + 4;
+            });
+    this.entityLot = results;
+  }
+
+  /**
+   * 同じ送信者が登録した、要員に紐づいていないスキルシートを登録日時の新しい順に取得し、このLotに保持します.
+   *
+   * <p>要員登録時に、直前に同じ送信者が登録したスキルシートを探すために使う。テナントの条件は自動で付ける。 登録日時が since 以降（境界を含む）のものだけを対象にする。
+   * 同じ送信元グループの画面登録（excludedFromGroup）は、送信者IDが一致しても別の資料のため除く。
+   *
+   * @param connection DBコネクション
+   * @param tenantId テナントID
+   * @param fromGroup 送信元グループ（要員の送信元グループ）
+   * @param fromId 送信者ID（要員の送信者ID）
+   * @param excludedFromGroup 候補から除く送信元グループ（画面登録を表す {@link SES_AI_T_SKILLSHEET#FROM_GROUP_WEBAPP}）
+   * @param since この登録日時以降のスキルシートを対象にする下限
+   * @throws SQLException DB 操作（SQL の実行・結果の読み取り）に失敗した場合
+   */
+  public void selectUnlinkedBySender(
+      final Connection connection,
+      final String tenantId,
+      final String fromGroup,
+      final String fromId,
+      final String excludedFromGroup,
+      final OriginalDateTime since)
+      throws SQLException {
+    requireConnection(connection);
+    List<SES_AI_T_SKILLSHEET> results =
+        executeQuery(
+            connection,
+            SELECT_UNLINKED_BY_SENDER_SQL,
+            tenantId,
+            this::mapResultSet,
+            (stmt, paramIndex) -> {
+              stmt.setString(paramIndex, fromGroup);
+              stmt.setString(paramIndex + 1, fromId);
+              stmt.setString(paramIndex + 2, excludedFromGroup);
+              stmt.setTimestamp(paramIndex + 3, since.toTimestamp());
+              return paramIndex + 4;
             });
     this.entityLot = results;
   }
