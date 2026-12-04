@@ -64,6 +64,12 @@
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
     </dependency>
+    <!-- Cognito のユーザープール（moto）を操作する。版は Core の AWS SDK（2.25.24）に合わせる。nectar-bom は AWS SDK を管理しないため版を書く -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>cognitoidentityprovider</artifactId>
+      <version>2.25.24</version>
+    </dependency>
     <!-- 実行結果を受け取り、テスト項目書と実行結果を出力するリスナーで使う -->
     <dependency>
       <groupId>org.junit.platform</groupId>
