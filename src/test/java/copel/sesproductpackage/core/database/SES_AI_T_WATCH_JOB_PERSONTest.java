@@ -170,6 +170,66 @@ class SES_AI_T_WATCH_JOB_PERSONTest {
   }
 
   @Nested
+  class hasSkillSheetInfo {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * 対象種別が SKILLSHEET でスキルシートのファイルIDがある場合に、スキルシート情報ありと判定することを確かめる。 一覧カードにファイル名と要約を表示するかの判定に使う。
+       *
+       * @given 対象種別が SKILLSHEET、ファイルIDが "S001"、ファイル名が "経歴書.pdf"
+       * @when hasSkillSheetInfo を実行する
+       * @then trueを返す
+       */
+      @Test
+      void 対象種別がSKILLSHEETでファイルIDがある場合_trueを返す() {
+        SES_AI_T_WATCH_JOB_PERSON entity = new SES_AI_T_WATCH_JOB_PERSON(TENANT_ID);
+        entity.setTargetType(TargetType.SKILLSHEET);
+        entity.setSkillSheetFileId("S001");
+        entity.setSkillSheetFileName("経歴書.pdf");
+
+        assertThat(entity.hasSkillSheetInfo()).isTrue();
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 対象種別が SKILLSHEET でも、ファイルIDが null の場合に、スキルシート情報なしと判定することを確かめる。 参照先のスキルシートが削除済みの行を、情報ありと扱わない。
+       *
+       * @given 対象種別が SKILLSHEET、ファイルIDが null
+       * @when hasSkillSheetInfo を実行する
+       * @then falseを返す
+       */
+      @Test
+      void ファイルIDがnullの場合_falseを返す() {
+        SES_AI_T_WATCH_JOB_PERSON entity = new SES_AI_T_WATCH_JOB_PERSON(TENANT_ID);
+        entity.setTargetType(TargetType.SKILLSHEET);
+
+        assertThat(entity.hasSkillSheetInfo()).isFalse();
+      }
+
+      /**
+       * ファイルIDがあっても対象種別が PERSON の場合に、スキルシート情報なしと判定することを確かめる。 要員のウォッチにスキルシートの情報を混ぜない。
+       *
+       * @given 対象種別が PERSON、ファイルIDが "S001"
+       * @when hasSkillSheetInfo を実行する
+       * @then falseを返す
+       */
+      @Test
+      void 対象種別がPERSONの場合_falseを返す() {
+        SES_AI_T_WATCH_JOB_PERSON entity = new SES_AI_T_WATCH_JOB_PERSON(TENANT_ID);
+        entity.setTargetType(TargetType.PERSON);
+        entity.setSkillSheetFileId("S001");
+
+        assertThat(entity.hasSkillSheetInfo()).isFalse();
+      }
+    }
+  }
+
+  @Nested
   class insert {
 
     @Nested
