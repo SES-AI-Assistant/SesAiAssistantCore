@@ -20,6 +20,7 @@ import java.util.UUID;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 【Entityクラス】 要員情報(SES_AI_T_PERSON)テーブル.
@@ -29,6 +30,7 @@ import lombok.ToString;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @ToString(callSuper = true)
+@Slf4j
 public class SES_AI_T_PERSON extends SesAiTableEntityBase {
 
   public SES_AI_T_PERSON(String tenantId) {
@@ -101,6 +103,9 @@ public class SES_AI_T_PERSON extends SesAiTableEntityBase {
 
   /** 場所 / place カラムの最大文字数（DDL の VARCHAR(30) に対応）. */
   public static final int PLACE_MAX_LENGTH = 30;
+
+  /** 経歴 / experiences カラムの最大文字数（DDL の VARCHAR(1000) に対応）. */
+  public static final int EXPERIENCES_MAX_LENGTH = 1000;
 
   /**
    * 目標単価がスキル見合い（単価不問）の場合に、要員の単価へ掛ける既定の倍率.
@@ -217,6 +222,25 @@ public class SES_AI_T_PERSON extends SesAiTableEntityBase {
         OriginalStringUtils.isUnspecified(place)
             ? null
             : OriginalStringUtils.truncateByCodePoints(place, PLACE_MAX_LENGTH);
+  }
+
+  /**
+   * 経歴を設定します.
+   *
+   * <p>経歴はLLMの抽出結果を改行でつないだだけの文字列であり、件数や文字数の上限が守られない場合がある。カラム長を超えるとINSERT/UPDATEが
+   * 失敗して要員情報の登録自体が失われるため、カラムの最大文字数に収まるよう行単位で末尾から落として保持する。
+   * 切り詰めが起きたときは、原因を追えるよう列名と文字数だけをWARNログに残す（経歴は個人情報を含むため本文は出さない）.
+   *
+   * @param experiences 経歴（改行区切り）
+   */
+  public void setExperiences(final String experiences) {
+    this.experiences = new MultiLineText(experiences).truncateByLines(EXPERIENCES_MAX_LENGTH);
+    if (experiences != null && !experiences.equals(this.experiences)) {
+      log.warn(
+          "【SesAiAssitantCore】経歴(experiences)がカラムの最大文字数を超えたため切り詰めました. 元の文字数={}, 切り詰め後の文字数={}",
+          experiences.codePointCount(0, experiences.length()),
+          this.experiences.codePointCount(0, this.experiences.length()));
+    }
   }
 
   /**
