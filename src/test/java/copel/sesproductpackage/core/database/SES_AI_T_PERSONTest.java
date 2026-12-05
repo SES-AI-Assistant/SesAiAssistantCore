@@ -11,6 +11,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import copel.sesproductpackage.core.api.gpt.Transformer;
 import copel.sesproductpackage.core.unit.Area;
 import copel.sesproductpackage.core.unit.Gender;
@@ -30,6 +34,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 /** {@link SES_AI_T_PERSON} の単体テスト。 */
 class SES_AI_T_PERSONTest {
@@ -288,6 +293,218 @@ class SES_AI_T_PERSONTest {
         person.setPlace("あ".repeat(31));
 
         assertThat(person.getPlace()).isEqualTo("あ".repeat(30));
+      }
+    }
+  }
+
+  @Nested
+  class setExperiences {
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 経歴が行区切りでちょうど1000文字の場合は、変更せずに保持することを確かめる。 上限以内の経歴を欠けさせないためである。
+       *
+       * @given 経歴が333文字と333文字と332文字の3行で、改行を含めてちょうど1000文字
+       * @when setExperiences を実行する
+       * @then 経歴に入力と同じ文字列を保持する
+       */
+      @Test
+      void 経歴が1000文字の場合_入力と同じ経歴を返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+        String experiences = "あ".repeat(333) + "\n" + "い".repeat(333) + "\n" + "う".repeat(332);
+
+        person.setExperiences(experiences);
+
+        assertThat(person.getExperiences()).isEqualTo(experiences);
+      }
+
+      /**
+       * 経歴が1000文字を超える場合は、1000文字に収まる行まで残して以降の行を落とすことを確かめる。 経歴の1件が途中で欠けた状態で保存されないようにするためである。
+       *
+       * @given 経歴が500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setExperiences を実行する
+       * @then 経歴に1行目の500文字だけを保持し、末尾に改行も省略記号も付けない
+       */
+      @Test
+      void 経歴が1001文字の場合_1行目だけを返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(person.getExperiences()).isEqualTo("あ".repeat(500));
+      }
+
+      /**
+       * 収まらない行に当たったら、後ろにある短い行も拾わずに落とすことを確かめる。 経歴の並び順を飛ばして保存すると、時系列が崩れるためである。
+       *
+       * @given 経歴が100文字と500文字と500文字と10文字の4行
+       * @when setExperiences を実行する
+       * @then 経歴に1行目と2行目だけを改行でつないで保持する
+       */
+      @Test
+      void 経歴の3行目が収まらない場合_4行目を拾わず2行目までを返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences(
+            "あ".repeat(100)
+                + "\n"
+                + "い".repeat(500)
+                + "\n"
+                + "う".repeat(500)
+                + "\n"
+                + "え".repeat(10));
+
+        assertThat(person.getExperiences()).isEqualTo("あ".repeat(100) + "\n" + "い".repeat(500));
+      }
+
+      /**
+       * 改行のない1行が1000文字を超える場合は、先頭の1000文字で切ることを確かめる。 残せる行が無いときも、カラム長を超えさせないためである。
+       *
+       * @given 経歴が改行のない1001文字の1行
+       * @when setExperiences を実行する
+       * @then 経歴に先頭の1000文字を保持し、末尾に省略記号を付けない
+       */
+      @Test
+      void 経歴が改行のない1001文字の場合_先頭の1000文字を返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("あ".repeat(1001));
+
+        assertThat(person.getExperiences()).isEqualTo("あ".repeat(1000));
+      }
+
+      /**
+       * サロゲートペアの文字を含む場合も、コードポイント単位で1000文字に切ることを確かめる。 PostgreSQL の VARCHAR は文字単位で数えるためである。
+       *
+       * @given 経歴がサロゲートペアの文字を1001個並べた1行
+       * @when setExperiences を実行する
+       * @then 経歴に1000個のサロゲートペアの文字を保持する
+       */
+      @Test
+      void 経歴がサロゲートペアの文字1001個の場合_1000個を返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("😀".repeat(1001));
+
+        assertThat(person.getExperiences()).isEqualTo("😀".repeat(1000));
+      }
+
+      /**
+       * 1行目が1000文字を超える場合は、2行目を残さず1行目だけを1000文字で切ることを確かめる。 1行目の途中で切った後ろに別の行をつなぐと、1000文字を超えるためである。
+       *
+       * @given 経歴が1500文字の行と10文字の行の2行
+       * @when setExperiences を実行する
+       * @then 経歴に1行目の先頭の1000文字だけを保持する
+       */
+      @Test
+      void 経歴の1行目が1500文字の場合_1行目の先頭の1000文字を返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("あ".repeat(1500) + "\n" + "い".repeat(10));
+
+        assertThat(person.getExperiences()).isEqualTo("あ".repeat(1000));
+      }
+
+      /**
+       * 経歴が null の場合は null を保持することを確かめる。 経歴の記載が無い要員を登録できるようにするためである。
+       *
+       * @given 経歴が null
+       * @when setExperiences を null で実行する
+       * @then 経歴にnullを保持する
+       */
+      @Test
+      void 経歴がnullの場合_nullを返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences(null);
+
+        assertThat(person.getExperiences()).isNull();
+      }
+
+      /**
+       * 経歴が空文字の場合は空文字を保持することを確かめる。 上限以内の値を書き換えないためである。
+       *
+       * @given 経歴が空文字
+       * @when setExperiences を空文字で実行する
+       * @then 経歴に空文字を保持する
+       */
+      @Test
+      void 経歴が空文字の場合_空文字を返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("");
+
+        assertThat(person.getExperiences()).isEmpty();
+      }
+
+      /**
+       * 切り詰めが起きたときだけ、列名と文字数をWARNログに出し、経歴の本文は出さないことを確かめる。 原因の列を特定しやすくしつつ、個人情報をログに残さないためである。
+       *
+       * @given 経歴が1001文字の1行
+       * @when setExperiences を実行する
+       * @then WARNログを1件出し、列名と元の文字数と切り詰め後の文字数を含み、経歴の本文を含まない
+       */
+      @Test
+      void 経歴が1001文字の場合_列名と文字数を含むWARNログを登録する() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_PERSON.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_PERSON(TENANT_ID).setExperiences("あ".repeat(1001));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(appender.list.get(0).getFormattedMessage())
+            .contains("experiences", "元の文字数=1001", "切り詰め後の文字数=1000")
+            .doesNotContain("あ");
+      }
+
+      /**
+       * 経歴が1000文字ちょうどの場合は、ログを出さないことを確かめる。 切り詰めていないのに警告を出して、ログを増やさないためである。
+       *
+       * @given 経歴が1000文字の1行
+       * @when setExperiences を実行する
+       * @then ログを登録しない
+       */
+      @Test
+      void 経歴が1000文字の場合_何もしない() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_PERSON.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_PERSON(TENANT_ID).setExperiences("あ".repeat(1000));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * 経歴を切り詰めても、テナントIDが変わらないことを確かめる。 切り詰めは経歴だけを変換し、他テナントの値を混ぜないためである。
+       *
+       * @given テナントIDが "T001" の要員で、経歴が1001文字
+       * @when setExperiences を実行する
+       * @then テナントIDに "T001" を保持する
+       */
+      @Test
+      void 経歴が1001文字の場合_元のテナントIDを返す() {
+        SES_AI_T_PERSON person = new SES_AI_T_PERSON(TENANT_ID);
+
+        person.setExperiences("あ".repeat(1001));
+
+        assertThat(person.getTenantId()).isEqualTo(TENANT_ID);
       }
     }
   }
