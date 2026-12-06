@@ -26,6 +26,7 @@ import com.google.genai.types.EmbedContentResponse;
 import com.google.genai.types.FinishReason;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
+import com.google.genai.types.HttpOptions;
 import com.google.genai.types.ThinkingConfig;
 import copel.sesproductpackage.core.api.gpt.decision.ChoiceQuestion;
 import copel.sesproductpackage.core.api.gpt.decision.DecisionBlockedException;
@@ -151,7 +152,7 @@ class GeminiTest {
       void 既定の生成関数を使う場合_SDKのModelsを返す() throws Exception {
         Gemini.modelsFactory = originalModelsFactory;
 
-        assertThat(Gemini.modelsFactory.create("key")).isNotNull();
+        assertThat(Gemini.modelsFactory.create("key", Gemini.SDK_TIMEOUT_MILLIS)).isNotNull();
         assertThat(Gemini.SDK_HTTP_OPTIONS.timeout()).contains(25_000);
         assertThat(Gemini.SDK_HTTP_OPTIONS.retryOptions().orElseThrow().attempts()).contains(1);
       }
@@ -176,12 +177,167 @@ class GeminiTest {
         try (MockedStatic<Client> clientStatic = mockStatic(Client.class)) {
           clientStatic.when(Client::builder).thenReturn(builder);
 
-          Gemini.modelsFactory.create("key");
+          Gemini.modelsFactory.create("key", Gemini.SDK_TIMEOUT_MILLIS);
 
           verify(builder).apiKey("key");
           verify(builder).httpOptions(Gemini.SDK_HTTP_OPTIONS);
           verify(builder).build();
         }
+      }
+
+      /**
+       * APIキーだけを指定した場合に、SDK のタイムアウトが既定の 25 秒で Models の生成に渡ることを確かめる。 Web 系 Lambda が 29
+       * 秒で打ち切られるため、その既定を変えないことを守る。
+       *
+       * @given 生成関数が受け取ったタイムアウトを記録する
+       * @when APIキーだけで生成した Gemini の generate を "質問" で呼び出す
+       * @then 25000 を渡して Models を作る
+       */
+      @Test
+      void APIキーのみの場合_タイムアウト25000でModelsを作って要求を送信する() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(text("はい")).when(models).generateContent(anyString(), anyString(), isNull());
+        ArgumentCaptor<Integer> timeout = ArgumentCaptor.forClass(Integer.class);
+        Gemini.ModelsFactory factory = mock(Gemini.ModelsFactory.class);
+        when(factory.create(eq("key"), timeout.capture())).thenReturn(models);
+        Gemini.modelsFactory = factory;
+
+        new Gemini("key").generate("質問");
+
+        assertThat(timeout.getValue()).isEqualTo(25_000);
+      }
+    }
+  }
+
+  @Nested
+  class コンストラクタ_String_int {
+
+    @Nested
+    class 正常系 {
+
+      /**
+       * SDK のタイムアウトを指定した場合に、generate・generateStructured・embedding の全経路でその値を Models の生成に渡すことを確かめる。
+       * Register のように長く待ちたい呼び出し元の指定を守る。
+       *
+       * @given 生成関数が受け取ったタイムアウトを記録し、Gemini を 40000 で生成している
+       * @when generate、generateStructured、embedding を順に呼び出す
+       * @then 3 回とも 40000 を渡して Models を作る
+       */
+      @Test
+      void タイムアウトを指定した場合_3経路とも40000で作ったModelsで要求を送信する() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(text("{\"name\":\"a\",\"age\":1}"))
+            .when(models)
+            .generateContent(anyString(), anyString(), any());
+        doReturn(embedding(List.of(0.5f)))
+            .when(models)
+            .embedContent(anyString(), anyString(), isNull());
+        ArgumentCaptor<Integer> timeout = ArgumentCaptor.forClass(Integer.class);
+        Gemini.ModelsFactory factory = mock(Gemini.ModelsFactory.class);
+        when(factory.create(eq("key"), timeout.capture())).thenReturn(models);
+        Gemini.modelsFactory = factory;
+        Gemini gemini = new Gemini("key", 40_000);
+
+        gemini.generate("質問");
+        gemini.generate("質問", Person.class);
+        gemini.embedding("文字列");
+
+        assertThat(timeout.getAllValues()).containsExactly(40_000, 40_000, 40_000);
+      }
+
+      /**
+       * SDK のタイムアウトを指定した場合に、既定のモデルで要求を送信することを確かめる。 タイムアウト以外の既定値を変えないことを守る。
+       *
+       * @given Gemini を APIキーと 40000 で生成している
+       * @when generate を "質問" で呼び出す
+       * @then 既定のモデル gemini-2.5-flash-lite で要求を送信する
+       */
+      @Test
+      void タイムアウトを指定した場合_既定のモデルで要求を送信する() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(text("はい")).when(models).generateContent(anyString(), anyString(), isNull());
+        useClient(models);
+
+        new Gemini("key", 40_000).generate("質問");
+
+        verify(models).generateContent(eq("gemini-2.5-flash-lite"), eq("質問"), isNull());
+      }
+
+      /**
+       * 既定の生成関数が、渡されたタイムアウトと再試行なしの HttpOptions を Client.Builder に設定することを確かめる。 指定した値が SDK まで届くことを守る。
+       *
+       * @given Client の builder をモックし、既定の生成関数を復元している
+       * @when APIキー "key" とタイムアウト 40000 で既定の生成関数を呼び出す
+       * @then timeout が 40000 で試行回数 1 の HttpOptions を設定する
+       */
+      @Test
+      void 既定の生成関数にタイムアウトを渡した場合_タイムアウト40000のHttpOptionsを設定したクライアントを返す() {
+        Gemini.modelsFactory = originalModelsFactory;
+        Client.Builder builder = mock(Client.Builder.class);
+        Client client = mock(Client.class);
+        ArgumentCaptor<HttpOptions> options = ArgumentCaptor.forClass(HttpOptions.class);
+        when(builder.apiKey("key")).thenReturn(builder);
+        when(builder.httpOptions(options.capture())).thenReturn(builder);
+        when(builder.build()).thenReturn(client);
+
+        try (MockedStatic<Client> clientStatic = mockStatic(Client.class)) {
+          clientStatic.when(Client::builder).thenReturn(builder);
+
+          Gemini.modelsFactory.create("key", 40_000);
+        }
+
+        assertThat(options.getValue().timeout()).contains(40_000);
+        assertThat(options.getValue().retryOptions().orElseThrow().attempts()).contains(1);
+      }
+    }
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * タイムアウトに 1 を指定した場合に、例外を投げずに要求を送信することを確かめる。 正の最小値を受け付けることを守る。
+       *
+       * @given タイムアウト 1 ミリ秒で Gemini を生成している
+       * @when generate を "質問" で呼び出す
+       * @then 既定のモデル gemini-2.5-flash-lite で要求を送信する
+       */
+      @Test
+      void タイムアウトが1の場合_タイムアウト1で要求を送信する() throws Exception {
+        Models models = mock(Models.class);
+        doReturn(text("はい")).when(models).generateContent(anyString(), anyString(), isNull());
+        useClient(models);
+
+        new Gemini("key", 1).generate("質問");
+
+        verify(models).generateContent(eq("gemini-2.5-flash-lite"), eq("質問"), isNull());
+      }
+
+      /**
+       * タイムアウトに 0 を指定した場合に、例外を投げることを確かめる。 無効なタイムアウトで SDK が無期限に待つのを防ぐ。
+       *
+       * @given タイムアウト 0
+       * @when Gemini を生成する
+       * @then IllegalArgumentException を投げる
+       */
+      @Test
+      void タイムアウトが0の場合_IllegalArgumentExceptionを投げる() {
+        assertThatThrownBy(() -> new Gemini("key", 0))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("sdkTimeoutMillis must be positive");
+      }
+
+      /**
+       * タイムアウトに負の値を指定した場合に、例外を投げることを確かめる。 無効なタイムアウトを受け付けないことを守る。
+       *
+       * @given タイムアウト -1
+       * @when Gemini を生成する
+       * @then IllegalArgumentException を投げる
+       */
+      @Test
+      void タイムアウトが負の場合_IllegalArgumentExceptionを投げる() {
+        assertThatThrownBy(() -> new Gemini("key", -1))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("sdkTimeoutMillis must be positive");
       }
     }
   }
@@ -2185,7 +2341,7 @@ class GeminiTest {
    * @param models 使わせる Models のモック
    */
   private static void useClient(final Models models) {
-    Gemini.modelsFactory = apiKey -> models;
+    Gemini.modelsFactory = (apiKey, sdkTimeoutMillis) -> models;
   }
 
   /**
