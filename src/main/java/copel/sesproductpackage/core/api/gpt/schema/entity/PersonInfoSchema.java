@@ -198,8 +198,9 @@ public class PersonInfoSchema {
     // 5. 単価
     sb.append("■単価: ").append(this.getPrice()).append("\n");
     // 6. 所属形態
-    if (this.organization != null) {
-      sb.append("■所属形態: ").append(this.organization.toDisplayString()).append("\n");
+    final String organizationText = this.toOrganizationDisplayText();
+    if (organizationText != null) {
+      sb.append("■所属形態: ").append(organizationText).append("\n");
     }
     // 7. 場所
     if (!OriginalStringUtils.isEmpty(this.place)) {
@@ -251,11 +252,12 @@ public class PersonInfoSchema {
   }
 
   /**
-   * 所属形態を表示用の文字列にして返します. 所属形態が無い場合は null を返します.
+   * 所属形態を表示用の文字列にして返します. 所属または雇用形態が無い場合は null を返します.
    *
-   * <p>所属形態は AI の要約結果に含まれる場合だけ存在する。null の判定を所有者のこのクラスにまとめ、登録時の保存値も同じ文字列を使う。
+   * <p>所属形態は AI の要約結果に含まれる場合だけ存在する。雇用形態が欠けた所属は誤った値を保存しないよう所属なしとして扱う。 null
+   * の判定を所有者のこのクラスにまとめ、登録時の保存値も同じ文字列を使う。
    *
-   * @return 表示用の文字列（例: "1社先正社員"）。所属形態が無い場合は null
+   * @return 表示用の文字列（例: "1社先正社員"）。所属または雇用形態が無い場合は null
    */
   public String toOrganizationDisplayText() {
     return this.organization == null ? null : this.organization.toDisplayString();
@@ -367,9 +369,14 @@ public class PersonInfoSchema {
     /**
      * 表示用文字列に変換します.
      *
-     * @return 表示用文字列（例: "1社先正社員"）
+     * <p>生成AIが雇用形態を返さず空のオブジェクトで答える場合がある。社先の数だけでは所属を表せず、 社先0を「弊社所属」と誤って保存しないよう、雇用形態が無いときは null を返す.
+     *
+     * @return 表示用文字列（例: "1社先正社員"）。雇用形態が無い場合は null
      */
     public String toDisplayString() {
+      if (this.employmentType == null) {
+        return null;
+      }
       if (this.companiesTierNumber == 0) {
         return String.format("弊社所属%s", this.employmentType.name());
       }

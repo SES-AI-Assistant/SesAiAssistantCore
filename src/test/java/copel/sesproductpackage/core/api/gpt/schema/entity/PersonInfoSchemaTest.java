@@ -124,6 +124,21 @@ class PersonInfoSchemaTest {
     class 境界値 {
 
       /**
+       * 所属の雇用形態が無い場合に、所属形態の見出しを含めないことを確かめる。 雇用形態が欠けた要員の登録が失敗せず、所属が無い要員と同じ表示になることを守る。
+       *
+       * @given 所属の社先が 1、雇用形態が null である
+       * @when toSummaryText を呼び出す
+       * @then 例外を投げず、所属形態の見出しを含まない要約を返す
+       */
+      @Test
+      void 所属の雇用形態がnullの場合_所属形態の見出しを含まない要約を返す() {
+        PersonInfoSchema schema = minimalSchema();
+        schema.setOrganization(organization(1, null));
+
+        assertThat(schema.toSummaryText()).doesNotContain("■所属形態");
+      }
+
+      /**
        * 年齢が0以下の場合に、年齢の見出しを含めないことを確かめる。 年齢が未設定の既定値のまま出力すると、存在しない年齢として読まれることを守る。
        *
        * @given 年齢が未設定の既定値である
@@ -447,6 +462,51 @@ class PersonInfoSchemaTest {
         schema.setOrganization(organization(0, PersonInfoSchema.EmploymentType.個人事業主));
 
         assertThat(schema.toOrganizationDisplayText()).isEqualTo("弊社所属個人事業主");
+      }
+
+      /**
+       * 社先が0で雇用形態が無い場合に null を返すことを確かめる。 生成AIが空のオブジェクトを返した要員を、弊社所属と誤って保存しないためである。
+       *
+       * @given 所属形態の社先が 0、雇用形態が null
+       * @when toOrganizationDisplayText を実行する
+       * @then null を返す
+       */
+      @Test
+      void 社先が0で雇用形態がnullの場合_nullを返す() {
+        PersonInfoSchema schema = new PersonInfoSchema();
+        schema.setOrganization(organization(0, null));
+
+        assertThat(schema.toOrganizationDisplayText()).isNull();
+      }
+
+      /**
+       * 社先が1で雇用形態が無い場合に null を返すことを確かめる。 社先の数だけでは所属を表せず、中途半端な値を保存しないためである。
+       *
+       * @given 所属形態の社先が 1、雇用形態が null
+       * @when toOrganizationDisplayText を実行する
+       * @then null を返す
+       */
+      @Test
+      void 社先が1で雇用形態がnullの場合_nullを返す() {
+        PersonInfoSchema schema = new PersonInfoSchema();
+        schema.setOrganization(organization(1, null));
+
+        assertThat(schema.toOrganizationDisplayText()).isNull();
+      }
+
+      /**
+       * 社先が8で雇用形態が無い場合に null を返すことを確かめる。 社先の数が大きくても、雇用形態が無ければ所属なしとして扱うためである。
+       *
+       * @given 所属形態の社先が 8、雇用形態が null
+       * @when toOrganizationDisplayText を実行する
+       * @then null を返す
+       */
+      @Test
+      void 社先が8で雇用形態がnullの場合_nullを返す() {
+        PersonInfoSchema schema = new PersonInfoSchema();
+        schema.setOrganization(organization(8, null));
+
+        assertThat(schema.toOrganizationDisplayText()).isNull();
       }
     }
   }
