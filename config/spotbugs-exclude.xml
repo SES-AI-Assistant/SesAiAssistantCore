@@ -153,6 +153,12 @@
     <Class name="copel.sesproductpackage.core.api.gpt.decision.DecisionQuestion"/>
     <Bug pattern="CT_CONSTRUCTOR_THROW"/>
   </Match>
+  <!-- Gemini: SDK タイムアウトに 0 以下を指定した呼び出しを生成時に拒否するための意図的な例外（EntityBase と同じ理由）。
+       0 以下では SDK が無期限に待つ恐れがあるため、不正な状態のインスタンスを作らない。 -->
+  <Match>
+    <Class name="copel.sesproductpackage.core.api.gpt.Gemini"/>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+  </Match>
   <!-- EntityBase.executeInsert: INSERT 文は呼び出し側が定数で渡すSQLに tenant_id の列と ? を追加するだけで、
        外部入力を連結しない。UT で INSERT 文の変換結果を確かめるため、変換を executeInsert 内に展開した（1回しか使わない private 補助を除いた）。 -->
   <Match>

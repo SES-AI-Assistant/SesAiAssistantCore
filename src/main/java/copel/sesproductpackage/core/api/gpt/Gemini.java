@@ -63,26 +63,28 @@ public class Gemini implements Transformer {
   @FunctionalInterface
   interface ModelsFactory {
     /**
-     * APIキーから Models を作る.
+     * APIキーと SDK タイムアウトから Models を作る.
      *
      * @param apiKey APIキー
+     * @param sdkTimeoutMillis SDK のリクエストタイムアウト（ミリ秒）
      * @return Models
      */
-    Models create(String apiKey);
+    Models create(String apiKey, int sdkTimeoutMillis);
   }
 
-  /** Google GenAI SDK のリクエストタイムアウト（ミリ秒）。25 秒で打ち切る。 */
+  /**
+   * Google GenAI SDK のリクエストタイムアウト（ミリ秒）の既定値。25 秒で打ち切る。
+   *
+   * <p>API Gateway 経由の Web 系 Lambda は 29 秒で打ち切られるため、既定は 29 秒未満にしている。これより長く待つ呼び出し元は {@link
+   * #Gemini(String, int)} で指定する。
+   */
   public static final int SDK_TIMEOUT_MILLIS = 25_000;
 
   /** Google GenAI SDK のリトライ試行回数（1 = SDK 内部再試行なし。429/503 は ApiRetryHelper で再試行する）。 */
   public static final int SDK_RETRY_ATTEMPTS = 1;
 
   /** Google GenAI SDK の Client に適用する HTTP 設定（25 秒タイムアウト・SDK 内部再試行なし）。 */
-  public static final HttpOptions SDK_HTTP_OPTIONS =
-      HttpOptions.builder()
-          .timeout(SDK_TIMEOUT_MILLIS)
-          .retryOptions(HttpRetryOptions.builder().attempts(SDK_RETRY_ATTEMPTS).build())
-          .build();
+  public static final HttpOptions SDK_HTTP_OPTIONS = sdkHttpOptions(SDK_TIMEOUT_MILLIS);
 
   /** スキルシート構造化抽出などで使用する既定の出力トークン数上限。 */
   public static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
@@ -92,7 +94,12 @@ public class Gemini implements Transformer {
 
   /** Models を作る関数（既定は本来の SDK）。テストでのみ差し替える。 */
   static ModelsFactory modelsFactory =
-      apiKey -> Client.builder().apiKey(apiKey).httpOptions(SDK_HTTP_OPTIONS).build().models;
+      (apiKey, sdkTimeoutMillis) ->
+          Client.builder()
+              .apiKey(apiKey)
+              .httpOptions(sdkHttpOptions(sdkTimeoutMillis))
+              .build()
+              .models;
 
   /**
    * 判定 API への HTTP 接続を開く関数（既定は URL から開く）.
@@ -161,6 +168,9 @@ public class Gemini implements Transformer {
   /** 埋め込みモデル. */
   private final String embeddingModel;
 
+  /** SDK のリクエストタイムアウト（ミリ秒）. */
+  private final int sdkTimeoutMillis;
+
   /**
    * コンストラクタ.
    *
@@ -170,6 +180,37 @@ public class Gemini implements Transformer {
     this.apiKey = apiKey;
     this.completionModel = COMPLETION_MODEL_DEFAULT;
     this.embeddingModel = EMBEDDING_MODEL_DEFAULT;
+    this.sdkTimeoutMillis = SDK_TIMEOUT_MILLIS;
+  }
+
+  /**
+   * SDK のリクエストタイムアウトを指定するコンストラクタ.
+   *
+   * @param apiKey APIキー
+   * @param sdkTimeoutMillis SDK のリクエストタイムアウト（ミリ秒）。1 以上
+   * @throws IllegalArgumentException sdkTimeoutMillis が 0 以下の場合
+   */
+  public Gemini(final String apiKey, final int sdkTimeoutMillis) {
+    if (sdkTimeoutMillis <= 0) {
+      throw new IllegalArgumentException("sdkTimeoutMillis must be positive");
+    }
+    this.apiKey = apiKey;
+    this.completionModel = COMPLETION_MODEL_DEFAULT;
+    this.embeddingModel = EMBEDDING_MODEL_DEFAULT;
+    this.sdkTimeoutMillis = sdkTimeoutMillis;
+  }
+
+  /**
+   * SDK の HTTP 設定を作る（SDK 内部の再試行は無効）.
+   *
+   * @param sdkTimeoutMillis SDK のリクエストタイムアウト（ミリ秒）
+   * @return HTTP 設定
+   */
+  static HttpOptions sdkHttpOptions(final int sdkTimeoutMillis) {
+    return HttpOptions.builder()
+        .timeout(sdkTimeoutMillis)
+        .retryOptions(HttpRetryOptions.builder().attempts(SDK_RETRY_ATTEMPTS).build())
+        .build();
   }
 
   /**
@@ -182,6 +223,7 @@ public class Gemini implements Transformer {
     this.apiKey = apiKey;
     this.completionModel = completionModel;
     this.embeddingModel = EMBEDDING_MODEL_DEFAULT;
+    this.sdkTimeoutMillis = SDK_TIMEOUT_MILLIS;
   }
 
   /**
@@ -194,6 +236,7 @@ public class Gemini implements Transformer {
     this.apiKey = apiKey;
     this.completionModel = geminiModel.getModelName();
     this.embeddingModel = EMBEDDING_MODEL_DEFAULT;
+    this.sdkTimeoutMillis = SDK_TIMEOUT_MILLIS;
   }
 
   @Override
@@ -203,7 +246,7 @@ public class Gemini implements Transformer {
     }
 
     try {
-      Models models = modelsFactory.create(this.apiKey);
+      Models models = modelsFactory.create(this.apiKey, this.sdkTimeoutMillis);
       EmbedContentResponse response =
           executeSdkCall(() -> models.embedContent(this.embeddingModel, inputString, null));
 
@@ -243,7 +286,7 @@ public class Gemini implements Transformer {
     }
 
     try {
-      Models models = modelsFactory.create(this.apiKey);
+      Models models = modelsFactory.create(this.apiKey, this.sdkTimeoutMillis);
       GenerateContentResponse response =
           executeSdkCall(() -> models.generateContent(this.completionModel, prompt, null));
 
@@ -430,7 +473,7 @@ public class Gemini implements Transformer {
       }
       GenerateContentConfig config = configBuilder.build();
 
-      Models models = modelsFactory.create(this.apiKey);
+      Models models = modelsFactory.create(this.apiKey, this.sdkTimeoutMillis);
       GenerateContentResponse response =
           executeSdkCall(() -> models.generateContent(model, prompt, config));
 
