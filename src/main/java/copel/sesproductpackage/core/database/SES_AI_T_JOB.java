@@ -18,12 +18,14 @@ import java.util.UUID;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 【Entityクラス】 案件情報(SES_AI_T_JOB)テーブル.
  *
  * @author Copel Co., Ltd.
  */
+@Slf4j
 @Data
 @EqualsAndHashCode(callSuper = true)
 @ToString(callSuper = true)
@@ -91,6 +93,9 @@ public class SES_AI_T_JOB extends SesAiTableEntityBase {
 
   /** 場所 / place カラムの最大文字数（DDL の VARCHAR(30) に対応）. */
   public static final int PLACE_MAX_LENGTH = 30;
+
+  /** 必須スキル・尚可スキル・その他条件の最大文字数（DDL の VARCHAR(1000) に対応）. */
+  public static final int LONG_TEXT_MAX_LENGTH = 1000;
 
   /** 案件概要 / overview カラムの最大文字数（DDL の VARCHAR(200) に対応）. */
   public static final int OVERVIEW_MAX_LENGTH = 200;
@@ -191,6 +196,62 @@ public class SES_AI_T_JOB extends SesAiTableEntityBase {
    */
   public void setOverview(final String overview) {
     this.overview = OriginalStringUtils.truncateWithEllipsis(overview, OVERVIEW_MAX_LENGTH);
+  }
+
+  /**
+   * 必須スキルを設定します.
+   *
+   * <p>必須スキルはLLMの抽出結果を改行でつないだだけの文字列であり、件数や文字数の上限が守られない場合がある。カラム長を超えると
+   * INSERT/UPDATEが失敗して案件情報の登録自体が失われるため、カラムの最大文字数に収まるよう行単位で末尾から落として保持する.
+   *
+   * @param mustSkills 必須スキル（改行区切り）
+   */
+  public void setMustSkills(final String mustSkills) {
+    this.mustSkills = this.truncateToColumnLimit("必須スキル(must_skills)", mustSkills);
+  }
+
+  /**
+   * 尚可スキルを設定します.
+   *
+   * <p>切り詰めの方針は{@link #setMustSkills(String)}と同じ.
+   *
+   * @param wantSkills 尚可スキル（改行区切り）
+   */
+  public void setWantSkills(final String wantSkills) {
+    this.wantSkills = this.truncateToColumnLimit("尚可スキル(want_skills)", wantSkills);
+  }
+
+  /**
+   * その他条件を設定します.
+   *
+   * <p>その他条件は件数・文字数ともスキーマ上の上限が無く、最も超過しやすい。切り詰めの方針は{@link #setMustSkills(String)}と同じ.
+   *
+   * @param otherRequirements その他条件（改行区切り）
+   */
+  public void setOtherRequirements(final String otherRequirements) {
+    this.otherRequirements =
+        this.truncateToColumnLimit("その他条件(other_requirements)", otherRequirements);
+  }
+
+  /**
+   * スキル系の3列に共通の切り詰めを行います.
+   *
+   * <p>切り詰めが起きたときは、原因を追えるよう列名と文字数だけをWARNログに残す（案件の内容は本文を出さない）.
+   *
+   * @param columnName ログに出す列名
+   * @param value 切り詰め前の値
+   * @return 最大文字数に収めた値
+   */
+  private String truncateToColumnLimit(final String columnName, final String value) {
+    final String truncated = new MultiLineText(value).truncateByLines(LONG_TEXT_MAX_LENGTH);
+    if (value != null && !value.equals(truncated)) {
+      log.warn(
+          "【SesAiAssitantCore】{}がカラムの最大文字数を超えたため切り詰めました. 元の文字数={}, 切り詰め後の文字数={}",
+          columnName,
+          value.codePointCount(0, value.length()),
+          truncated.codePointCount(0, truncated.length()));
+    }
+    return truncated;
   }
 
   /**

@@ -13,6 +13,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import copel.sesproductpackage.core.api.gpt.Transformer;
 import copel.sesproductpackage.core.unit.Area;
 import copel.sesproductpackage.core.unit.Money;
@@ -31,6 +35,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 /** {@link SES_AI_T_JOB} の単体テスト。 */
 class SES_AI_T_JOBTest {
@@ -316,6 +321,690 @@ class SES_AI_T_JOBTest {
         job.setOverview("あ".repeat(201));
 
         assertThat(job.getOverview()).isEqualTo("あ".repeat(199) + "…");
+      }
+    }
+  }
+
+  @Nested
+  class setMustSkills {
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 必須スキルが行区切りでちょうど1000文字の場合は、変更せずに保持することを確かめる。 上限以内の値を欠けさせないためである。
+       *
+       * @given 必須スキルが333文字と333文字と332文字の3行で、改行を含めてちょうど1000文字
+       * @when setMustSkills を実行する
+       * @then 必須スキルに入力と同じ文字列を保持する
+       */
+      @Test
+      void 必須スキルが1000文字の場合_入力と同じ必須スキルを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+        String value = "あ".repeat(333) + "\n" + "い".repeat(333) + "\n" + "う".repeat(332);
+
+        job.setMustSkills(value);
+
+        assertThat(job.getMustSkills()).isEqualTo(value);
+      }
+
+      /**
+       * 必須スキルが1000文字を超える場合は、1000文字に収まる行まで残して以降の行を落とすことを確かめる。 登録の失敗を防ぎつつ、行の途中で欠けないようにするためである。
+       *
+       * @given 必須スキルが500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setMustSkills を実行する
+       * @then 必須スキルに1行目の500文字だけを保持し、末尾に改行も省略記号も付けない
+       */
+      @Test
+      void 必須スキルが1001文字の場合_1行目だけを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getMustSkills()).isEqualTo("あ".repeat(500));
+      }
+
+      /**
+       * 収まらない行に当たったら、後ろにある短い行も拾わずに落とすことを確かめる。 並び順を飛ばして保存すると、元の意図が崩れるためである。
+       *
+       * @given 必須スキルが100文字と500文字と500文字と10文字の4行
+       * @when setMustSkills を実行する
+       * @then 必須スキルに1行目と2行目だけを改行でつないで保持する
+       */
+      @Test
+      void 必須スキルの3行目が収まらない場合_4行目を拾わず2行目までを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills(
+            "あ".repeat(100)
+                + "\n"
+                + "い".repeat(500)
+                + "\n"
+                + "う".repeat(500)
+                + "\n"
+                + "え".repeat(10));
+
+        assertThat(job.getMustSkills()).isEqualTo("あ".repeat(100) + "\n" + "い".repeat(500));
+      }
+
+      /**
+       * 改行のない1行が1000文字を超える場合は、先頭の1000文字で切ることを確かめる。 残せる行が無いときも、カラム長を超えさせないためである。
+       *
+       * @given 必須スキルが改行のない1001文字の1行
+       * @when setMustSkills を実行する
+       * @then 必須スキルに先頭の1000文字を保持し、末尾に省略記号を付けない
+       */
+      @Test
+      void 必須スキルが改行のない1001文字の場合_先頭の1000文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("あ".repeat(1001));
+
+        assertThat(job.getMustSkills()).isEqualTo("あ".repeat(1000));
+      }
+
+      /**
+       * サロゲートペアの文字を含む場合も、コードポイント単位で1000文字に切ることを確かめる。 PostgreSQL の VARCHAR は文字単位で数えるためである。
+       *
+       * @given 必須スキルがサロゲートペアの文字を1001個並べた1行
+       * @when setMustSkills を実行する
+       * @then 必須スキルに1000個のサロゲートペアの文字を保持する
+       */
+      @Test
+      void 必須スキルがサロゲートペアの文字1001個の場合_1000個を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("😀".repeat(1001));
+
+        assertThat(job.getMustSkills()).isEqualTo("😀".repeat(1000));
+      }
+
+      /**
+       * 先頭が空行で2行目が1000文字を超える場合は、空文字を保持することを確かめる。 1行目の空行すら残せない場合の挙動を固定し、カラム長を超えさせないためである。
+       *
+       * @given 必須スキルが空行と1001文字の行の2行
+       * @when setMustSkills を実行する
+       * @then 必須スキルに空文字を保持する
+       */
+      @Test
+      void 必須スキルの先頭が空行で2行目が1001文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("\n" + "あ".repeat(1001));
+
+        assertThat(job.getMustSkills()).isEmpty();
+      }
+
+      /**
+       * 必須スキルが null の場合は null を保持することを確かめる。 記載の無い案件を登録できるようにするためである。
+       *
+       * @given 必須スキルが null
+       * @when setMustSkills を null で実行する
+       * @then 必須スキルにnullを保持する
+       */
+      @Test
+      void 必須スキルがnullの場合_nullを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills(null);
+
+        assertThat(job.getMustSkills()).isNull();
+      }
+
+      /**
+       * 必須スキルが空文字の場合は空文字を保持することを確かめる。 上限以内の値を書き換えないためである。
+       *
+       * @given 必須スキルが空文字
+       * @when setMustSkills を空文字で実行する
+       * @then 必須スキルに空文字を保持する
+       */
+      @Test
+      void 必須スキルが空文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("");
+
+        assertThat(job.getMustSkills()).isEmpty();
+      }
+
+      /**
+       * 切り詰め後の値から取り出した行の一覧が、残した行の数になることを確かめる。 一覧を使う画面や通知が、落とした行を表示しないようにするためである。
+       *
+       * @given 必須スキルが500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setMustSkills を実行する
+       * @then 必須スキルの行の一覧に1行目の500文字だけを返す
+       */
+      @Test
+      void 必須スキルが1001文字の場合_残した行だけの一覧を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getMustSkillsAsList()).containsExactly("あ".repeat(500));
+      }
+
+      /**
+       * 切り詰めが起きたときだけ、自分の列名と文字数をWARNログに出し、本文は出さないことを確かめる。 原因の列を特定しやすくしつつ、案件の内容をログに残さないためである。
+       *
+       * @given 必須スキルが1001文字の1行
+       * @when setMustSkills を実行する
+       * @then WARNログを1件出し、must_skillsと元の文字数と切り詰め後の文字数を含み、他の列名と本文を含まない
+       */
+      @Test
+      void 必須スキルが1001文字の場合_列名と文字数を含むWARNログを登録する() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setMustSkills("あ".repeat(1001));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(appender.list.get(0).getFormattedMessage())
+            .contains("must_skills", "元の文字数=1001", "切り詰め後の文字数=1000")
+            .doesNotContain("want_skills", "other_requirements", "あ");
+      }
+
+      /**
+       * 必須スキルが1000文字ちょうどの場合は、ログを出さないことを確かめる。 切り詰めていないのに警告を出して、ログを増やさないためである。
+       *
+       * @given 必須スキルが1000文字の1行
+       * @when setMustSkills を実行する
+       * @then ログを登録しない
+       */
+      @Test
+      void 必須スキルが1000文字の場合_何もしない() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setMustSkills("あ".repeat(1000));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * 必須スキルを切り詰めても、テナントIDが変わらないことを確かめる。 切り詰めは対象の列だけを変換し、他テナントの値を混ぜないためである。
+       *
+       * @given テナントIDが "T001" の案件で、必須スキルが1001文字
+       * @when setMustSkills を実行する
+       * @then テナントIDに "T001" を保持する
+       */
+      @Test
+      void 必須スキルが1001文字の場合_元のテナントIDを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setMustSkills("あ".repeat(1001));
+
+        assertThat(job.getTenantId()).isEqualTo(TENANT_ID);
+      }
+    }
+  }
+
+  @Nested
+  class setWantSkills {
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * 尚可スキルが行区切りでちょうど1000文字の場合は、変更せずに保持することを確かめる。 上限以内の値を欠けさせないためである。
+       *
+       * @given 尚可スキルが333文字と333文字と332文字の3行で、改行を含めてちょうど1000文字
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに入力と同じ文字列を保持する
+       */
+      @Test
+      void 尚可スキルが1000文字の場合_入力と同じ尚可スキルを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+        String value = "あ".repeat(333) + "\n" + "い".repeat(333) + "\n" + "う".repeat(332);
+
+        job.setWantSkills(value);
+
+        assertThat(job.getWantSkills()).isEqualTo(value);
+      }
+
+      /**
+       * 尚可スキルが1000文字を超える場合は、1000文字に収まる行まで残して以降の行を落とすことを確かめる。 登録の失敗を防ぎつつ、行の途中で欠けないようにするためである。
+       *
+       * @given 尚可スキルが500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに1行目の500文字だけを保持し、末尾に改行も省略記号も付けない
+       */
+      @Test
+      void 尚可スキルが1001文字の場合_1行目だけを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getWantSkills()).isEqualTo("あ".repeat(500));
+      }
+
+      /**
+       * 収まらない行に当たったら、後ろにある短い行も拾わずに落とすことを確かめる。 並び順を飛ばして保存すると、元の意図が崩れるためである。
+       *
+       * @given 尚可スキルが100文字と500文字と500文字と10文字の4行
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに1行目と2行目だけを改行でつないで保持する
+       */
+      @Test
+      void 尚可スキルの3行目が収まらない場合_4行目を拾わず2行目までを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills(
+            "あ".repeat(100)
+                + "\n"
+                + "い".repeat(500)
+                + "\n"
+                + "う".repeat(500)
+                + "\n"
+                + "え".repeat(10));
+
+        assertThat(job.getWantSkills()).isEqualTo("あ".repeat(100) + "\n" + "い".repeat(500));
+      }
+
+      /**
+       * 改行のない1行が1000文字を超える場合は、先頭の1000文字で切ることを確かめる。 残せる行が無いときも、カラム長を超えさせないためである。
+       *
+       * @given 尚可スキルが改行のない1001文字の1行
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに先頭の1000文字を保持し、末尾に省略記号を付けない
+       */
+      @Test
+      void 尚可スキルが改行のない1001文字の場合_先頭の1000文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("あ".repeat(1001));
+
+        assertThat(job.getWantSkills()).isEqualTo("あ".repeat(1000));
+      }
+
+      /**
+       * サロゲートペアの文字を含む場合も、コードポイント単位で1000文字に切ることを確かめる。 PostgreSQL の VARCHAR は文字単位で数えるためである。
+       *
+       * @given 尚可スキルがサロゲートペアの文字を1001個並べた1行
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに1000個のサロゲートペアの文字を保持する
+       */
+      @Test
+      void 尚可スキルがサロゲートペアの文字1001個の場合_1000個を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("😀".repeat(1001));
+
+        assertThat(job.getWantSkills()).isEqualTo("😀".repeat(1000));
+      }
+
+      /**
+       * 先頭が空行で2行目が1000文字を超える場合は、空文字を保持することを確かめる。 1行目の空行すら残せない場合の挙動を固定し、カラム長を超えさせないためである。
+       *
+       * @given 尚可スキルが空行と1001文字の行の2行
+       * @when setWantSkills を実行する
+       * @then 尚可スキルに空文字を保持する
+       */
+      @Test
+      void 尚可スキルの先頭が空行で2行目が1001文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("\n" + "あ".repeat(1001));
+
+        assertThat(job.getWantSkills()).isEmpty();
+      }
+
+      /**
+       * 尚可スキルが null の場合は null を保持することを確かめる。 記載の無い案件を登録できるようにするためである。
+       *
+       * @given 尚可スキルが null
+       * @when setWantSkills を null で実行する
+       * @then 尚可スキルにnullを保持する
+       */
+      @Test
+      void 尚可スキルがnullの場合_nullを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills(null);
+
+        assertThat(job.getWantSkills()).isNull();
+      }
+
+      /**
+       * 尚可スキルが空文字の場合は空文字を保持することを確かめる。 上限以内の値を書き換えないためである。
+       *
+       * @given 尚可スキルが空文字
+       * @when setWantSkills を空文字で実行する
+       * @then 尚可スキルに空文字を保持する
+       */
+      @Test
+      void 尚可スキルが空文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("");
+
+        assertThat(job.getWantSkills()).isEmpty();
+      }
+
+      /**
+       * 切り詰め後の値から取り出した行の一覧が、残した行の数になることを確かめる。 一覧を使う画面や通知が、落とした行を表示しないようにするためである。
+       *
+       * @given 尚可スキルが500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setWantSkills を実行する
+       * @then 尚可スキルの行の一覧に1行目の500文字だけを返す
+       */
+      @Test
+      void 尚可スキルが1001文字の場合_残した行だけの一覧を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getWantSkillsAsList()).containsExactly("あ".repeat(500));
+      }
+
+      /**
+       * 切り詰めが起きたときだけ、自分の列名と文字数をWARNログに出し、本文は出さないことを確かめる。 原因の列を特定しやすくしつつ、案件の内容をログに残さないためである。
+       *
+       * @given 尚可スキルが1001文字の1行
+       * @when setWantSkills を実行する
+       * @then WARNログを1件出し、want_skillsと元の文字数と切り詰め後の文字数を含み、他の列名と本文を含まない
+       */
+      @Test
+      void 尚可スキルが1001文字の場合_列名と文字数を含むWARNログを登録する() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setWantSkills("あ".repeat(1001));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(appender.list.get(0).getFormattedMessage())
+            .contains("want_skills", "元の文字数=1001", "切り詰め後の文字数=1000")
+            .doesNotContain("must_skills", "other_requirements", "あ");
+      }
+
+      /**
+       * 尚可スキルが1000文字ちょうどの場合は、ログを出さないことを確かめる。 切り詰めていないのに警告を出して、ログを増やさないためである。
+       *
+       * @given 尚可スキルが1000文字の1行
+       * @when setWantSkills を実行する
+       * @then ログを登録しない
+       */
+      @Test
+      void 尚可スキルが1000文字の場合_何もしない() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setWantSkills("あ".repeat(1000));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * 尚可スキルを切り詰めても、テナントIDが変わらないことを確かめる。 切り詰めは対象の列だけを変換し、他テナントの値を混ぜないためである。
+       *
+       * @given テナントIDが "T001" の案件で、尚可スキルが1001文字
+       * @when setWantSkills を実行する
+       * @then テナントIDに "T001" を保持する
+       */
+      @Test
+      void 尚可スキルが1001文字の場合_元のテナントIDを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setWantSkills("あ".repeat(1001));
+
+        assertThat(job.getTenantId()).isEqualTo(TENANT_ID);
+      }
+    }
+  }
+
+  @Nested
+  class setOtherRequirements {
+
+    @Nested
+    class 境界値 {
+
+      /**
+       * その他条件が行区切りでちょうど1000文字の場合は、変更せずに保持することを確かめる。 上限以内の値を欠けさせないためである。
+       *
+       * @given その他条件が333文字と333文字と332文字の3行で、改行を含めてちょうど1000文字
+       * @when setOtherRequirements を実行する
+       * @then その他条件に入力と同じ文字列を保持する
+       */
+      @Test
+      void その他条件が1000文字の場合_入力と同じその他条件を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+        String value = "あ".repeat(333) + "\n" + "い".repeat(333) + "\n" + "う".repeat(332);
+
+        job.setOtherRequirements(value);
+
+        assertThat(job.getOtherRequirements()).isEqualTo(value);
+      }
+
+      /**
+       * その他条件が1000文字を超える場合は、1000文字に収まる行まで残して以降の行を落とすことを確かめる。 登録の失敗を防ぎつつ、行の途中で欠けないようにするためである。
+       *
+       * @given その他条件が500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setOtherRequirements を実行する
+       * @then その他条件に1行目の500文字だけを保持し、末尾に改行も省略記号も付けない
+       */
+      @Test
+      void その他条件が1001文字の場合_1行目だけを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getOtherRequirements()).isEqualTo("あ".repeat(500));
+      }
+
+      /**
+       * 収まらない行に当たったら、後ろにある短い行も拾わずに落とすことを確かめる。 並び順を飛ばして保存すると、元の意図が崩れるためである。
+       *
+       * @given その他条件が100文字と500文字と500文字と10文字の4行
+       * @when setOtherRequirements を実行する
+       * @then その他条件に1行目と2行目だけを改行でつないで保持する
+       */
+      @Test
+      void その他条件の3行目が収まらない場合_4行目を拾わず2行目までを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements(
+            "あ".repeat(100)
+                + "\n"
+                + "い".repeat(500)
+                + "\n"
+                + "う".repeat(500)
+                + "\n"
+                + "え".repeat(10));
+
+        assertThat(job.getOtherRequirements()).isEqualTo("あ".repeat(100) + "\n" + "い".repeat(500));
+      }
+
+      /**
+       * 改行のない1行が1000文字を超える場合は、先頭の1000文字で切ることを確かめる。 残せる行が無いときも、カラム長を超えさせないためである。
+       *
+       * @given その他条件が改行のない1001文字の1行
+       * @when setOtherRequirements を実行する
+       * @then その他条件に先頭の1000文字を保持し、末尾に省略記号を付けない
+       */
+      @Test
+      void その他条件が改行のない1001文字の場合_先頭の1000文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("あ".repeat(1001));
+
+        assertThat(job.getOtherRequirements()).isEqualTo("あ".repeat(1000));
+      }
+
+      /**
+       * サロゲートペアの文字を含む場合も、コードポイント単位で1000文字に切ることを確かめる。 PostgreSQL の VARCHAR は文字単位で数えるためである。
+       *
+       * @given その他条件がサロゲートペアの文字を1001個並べた1行
+       * @when setOtherRequirements を実行する
+       * @then その他条件に1000個のサロゲートペアの文字を保持する
+       */
+      @Test
+      void その他条件がサロゲートペアの文字1001個の場合_1000個を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("😀".repeat(1001));
+
+        assertThat(job.getOtherRequirements()).isEqualTo("😀".repeat(1000));
+      }
+
+      /**
+       * 先頭が空行で2行目が1000文字を超える場合は、空文字を保持することを確かめる。 1行目の空行すら残せない場合の挙動を固定し、カラム長を超えさせないためである。
+       *
+       * @given その他条件が空行と1001文字の行の2行
+       * @when setOtherRequirements を実行する
+       * @then その他条件に空文字を保持する
+       */
+      @Test
+      void その他条件の先頭が空行で2行目が1001文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("\n" + "あ".repeat(1001));
+
+        assertThat(job.getOtherRequirements()).isEmpty();
+      }
+
+      /**
+       * その他条件が null の場合は null を保持することを確かめる。 記載の無い案件を登録できるようにするためである。
+       *
+       * @given その他条件が null
+       * @when setOtherRequirements を null で実行する
+       * @then その他条件にnullを保持する
+       */
+      @Test
+      void その他条件がnullの場合_nullを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements(null);
+
+        assertThat(job.getOtherRequirements()).isNull();
+      }
+
+      /**
+       * その他条件が空文字の場合は空文字を保持することを確かめる。 上限以内の値を書き換えないためである。
+       *
+       * @given その他条件が空文字
+       * @when setOtherRequirements を空文字で実行する
+       * @then その他条件に空文字を保持する
+       */
+      @Test
+      void その他条件が空文字の場合_空文字を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("");
+
+        assertThat(job.getOtherRequirements()).isEmpty();
+      }
+
+      /**
+       * 切り詰め後の値から取り出した行の一覧が、残した行の数になることを確かめる。 一覧を使う画面や通知が、落とした行を表示しないようにするためである。
+       *
+       * @given その他条件が500文字の行と500文字の行の2行で、改行を含めて1001文字
+       * @when setOtherRequirements を実行する
+       * @then その他条件の行の一覧に1行目の500文字だけを返す
+       */
+      @Test
+      void その他条件が1001文字の場合_残した行だけの一覧を返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("あ".repeat(500) + "\n" + "い".repeat(500));
+
+        assertThat(job.getOtherRequirementsAsList()).containsExactly("あ".repeat(500));
+      }
+
+      /**
+       * 切り詰めが起きたときだけ、自分の列名と文字数をWARNログに出し、本文は出さないことを確かめる。 原因の列を特定しやすくしつつ、案件の内容をログに残さないためである。
+       *
+       * @given その他条件が1001文字の1行
+       * @when setOtherRequirements を実行する
+       * @then WARNログを1件出し、other_requirementsと元の文字数と切り詰め後の文字数を含み、他の列名と本文を含まない
+       */
+      @Test
+      void その他条件が1001文字の場合_列名と文字数を含むWARNログを登録する() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setOtherRequirements("あ".repeat(1001));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(appender.list.get(0).getFormattedMessage())
+            .contains("other_requirements", "元の文字数=1001", "切り詰め後の文字数=1000")
+            .doesNotContain("must_skills", "want_skills", "あ");
+      }
+
+      /**
+       * その他条件が1000文字ちょうどの場合は、ログを出さないことを確かめる。 切り詰めていないのに警告を出して、ログを増やさないためである。
+       *
+       * @given その他条件が1000文字の1行
+       * @when setOtherRequirements を実行する
+       * @then ログを登録しない
+       */
+      @Test
+      void その他条件が1000文字の場合_何もしない() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SES_AI_T_JOB.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+          new SES_AI_T_JOB(TENANT_ID).setOtherRequirements("あ".repeat(1000));
+        } finally {
+          logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
+      }
+    }
+
+    @Nested
+    class テナント隔離 {
+
+      /**
+       * その他条件を切り詰めても、テナントIDが変わらないことを確かめる。 切り詰めは対象の列だけを変換し、他テナントの値を混ぜないためである。
+       *
+       * @given テナントIDが "T001" の案件で、その他条件が1001文字
+       * @when setOtherRequirements を実行する
+       * @then テナントIDに "T001" を保持する
+       */
+      @Test
+      void その他条件が1001文字の場合_元のテナントIDを返す() {
+        SES_AI_T_JOB job = new SES_AI_T_JOB(TENANT_ID);
+
+        job.setOtherRequirements("あ".repeat(1001));
+
+        assertThat(job.getTenantId()).isEqualTo(TENANT_ID);
       }
     }
   }
