@@ -235,15 +235,15 @@ class SES_AI_T_JOBLotTest {
     class 正常系 {
 
       /**
-       * 全文検索の SQL が原文の LIKE 条件を持つことを確かめる。 原文の全文検索の基になる。
+       * 全文検索の SQL が原文の ILIKE 条件を持つことを確かめる。 原文の全文検索の基になる。
        *
        * @given 案件Lot
        * @when getSelectLikeSql を実行する
-       * @then 原文の LIKE 条件を持つ SELECT 文を返す
+       * @then 原文の ILIKE 条件を持つ SELECT 文を返す
        */
       @Test
-      void 全文検索の場合_原文のLIKE条件を含むSELECT文を返す() {
-        assertThat(new SES_AI_T_JOBLot().getSelectLikeSql()).contains("raw_content LIKE ?");
+      void 全文検索の場合_原文のILIKE条件を含むSELECT文を返す() {
+        assertThat(new SES_AI_T_JOBLot().getSelectLikeSql()).contains("raw_content ILIKE ?");
       }
     }
   }
@@ -776,6 +776,8 @@ class SES_AI_T_JOBLotTest {
 
         assertThat(lot.getTotalCount()).isEqualTo(1L);
         assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce())
+            .prepareStatement(contains("raw_content ILIKE ? ESCAPE '\\'"));
       }
 
       /**

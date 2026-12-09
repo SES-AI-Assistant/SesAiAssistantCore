@@ -55,7 +55,7 @@ class FulltextConditionTest {
     class 正常系 {
 
       /**
-       * 否定を指定した場合に true を返すことを確かめる。 含まない条件は NOT LIKE の組み立てに使うため、否定の判定が必要である。
+       * 否定を指定した場合に true を返すことを確かめる。 含まない条件は NOT ILIKE の組み立てに使うため、否定の判定が必要である。
        *
        * @given 演算子が "AND"、キーワードが "Python"、否定
        * @when isNegated を実行する
@@ -67,7 +67,7 @@ class FulltextConditionTest {
       }
 
       /**
-       * 否定を指定しない場合に false を返すことを確かめる。 含む条件は LIKE の組み立てに使うため、否定でないことを判定する必要がある。
+       * 否定を指定しない場合に false を返すことを確かめる。 含む条件は ILIKE の組み立てに使うため、否定でないことを判定する必要がある。
        *
        * @given 演算子が "AND"、キーワードが "Python"、否定でない
        * @when isNegated を実行する
@@ -104,7 +104,7 @@ class FulltextConditionTest {
     class 境界値 {
 
       /**
-       * キーワードが空白だけの場合に検索可能でないと判定することを確かめる。 空の検索語で LIKE の条件を作ると、すべての行に一致してしまうためである。
+       * キーワードが空白だけの場合に検索可能でないと判定することを確かめる。 空の検索語で ILIKE の条件を作ると、すべての行に一致してしまうためである。
        *
        * @given キーワードが " "
        * @when hasSearchableKeyword を実行する

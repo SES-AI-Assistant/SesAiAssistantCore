@@ -220,15 +220,15 @@ class SES_AI_T_PERSONLotTest {
     class 正常系 {
 
       /**
-       * 全文検索の SQL が原文の LIKE 条件を持つことを確かめる。 原文の全文検索の基になる。
+       * 全文検索の SQL が原文の ILIKE 条件を持つことを確かめる。 原文の全文検索の基になる。
        *
        * @given 要員Lot
        * @when getSelectLikeSql を実行する
-       * @then 原文の LIKE 条件を持つ SELECT 文を返す
+       * @then 原文の ILIKE 条件を持つ SELECT 文を返す
        */
       @Test
-      void 全文検索の場合_原文のLIKE条件を含むSELECT文を返す() {
-        assertThat(new SES_AI_T_PERSONLot().getSelectLikeSql()).contains("raw_content LIKE ?");
+      void 全文検索の場合_原文のILIKE条件を含むSELECT文を返す() {
+        assertThat(new SES_AI_T_PERSONLot().getSelectLikeSql()).contains("raw_content ILIKE ?");
       }
     }
   }

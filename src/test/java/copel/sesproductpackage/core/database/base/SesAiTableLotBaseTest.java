@@ -3,6 +3,7 @@ package copel.sesproductpackage.core.database.base;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -304,6 +305,7 @@ class SesAiTableLotBaseTest {
         lot.searchByRawContent(connection, TENANT_ID, "Java");
 
         assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce()).prepareStatement(contains("raw_content ILIKE ?"));
       }
     }
 

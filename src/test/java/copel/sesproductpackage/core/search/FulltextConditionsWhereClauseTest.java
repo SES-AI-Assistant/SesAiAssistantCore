@@ -131,38 +131,58 @@ class FulltextConditionsWhereClauseTest {
     class 正常系 {
 
       /**
-       * 含む条件を1件指定した場合に LIKE の条件と前後に % を付けた検索語を返すことを確かめる。 部分一致で検索するため、検索語の前後に % を付ける。
+       * 含む条件を1件指定した場合に ILIKE の条件と前後に % を付けた検索語を返すことを確かめる。 部分一致で検索するため、検索語の前後に % を付ける。
        *
        * @given 列名式が "raw_content"、検索条件が AND の "Java" を1件
        * @when build を実行する
-       * @then {@code (((raw_content LIKE ? ESCAPE '\\')))} を返し、"%Java%" を値として返す
+       * @then {@code (((raw_content ILIKE ? ESCAPE '\\')))} を返し、"%Java%" を値として返す
        */
       @Test
-      void 含む条件が1件の場合_LIKE条件と検索語を返す() {
+      void 含む条件が1件の場合_ILIKE条件と検索語を返す() {
         FulltextConditionsWhereClause.Built built =
             FulltextConditionsWhereClause.build(COLUMN, List.of(cond("AND", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((raw_content ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%");
       }
 
       /**
-       * AND の条件を2件指定した場合に、両方の LIKE 条件を AND で連結することを確かめる。 複数のキーワードを両方含む行だけを対象にするためである。
+       * 小文字のキーワードを指定した場合に LOWER 変換を行わず ILIKE 条件と元のケースの検索語を返すことを確かめる。 既存の pg_trgm GIN
+       * インデックスを活用しつつ、大文字と小文字を区別せず検索するためである。
+       *
+       * @given 列名式が "raw_content"、検索条件が AND の "java" を1件
+       * @when build を実行する
+       * @then {@code (((raw_content ILIKE ? ESCAPE '\\')))} と "%java%" を返す
+       */
+      @Test
+      void 小文字キーワードの含む条件の場合_LOWERを使わずILIKE条件を返す() {
+        FulltextConditionsWhereClause.Built built =
+            FulltextConditionsWhereClause.build(COLUMN, List.of(cond("AND", "java", false)));
+
+        assertThat(built.getWhereClauseWithoutWhereKeyword())
+            .isEqualTo("(((raw_content ILIKE ? ESCAPE '\\')))")
+            .doesNotContainIgnoringCase("LOWER(");
+        assertThat(built.getLikeParams()).containsExactly("%java%");
+      }
+
+      /**
+       * AND の条件を2件指定した場合に、両方の ILIKE 条件を AND で連結することを確かめる。 複数のキーワードを両方含む行だけを対象にするためである。
        *
        * @given 列名式が "raw_content"、検索条件が AND の "Java" と AND の "AWS"
        * @when build を実行する
-       * @then {@code (((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))}
+       * @then {@code (((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))}
        *     を返し、2件の検索語を返す
        */
       @Test
-      void AND条件を2件指定する場合_両方のLIKE条件をANDで連結した条件式を返す() {
+      void AND条件を2件指定する場合_両方のILIKE条件をANDで連結した条件式を返す() {
         FulltextConditionsWhereClause.Built built =
             FulltextConditionsWhereClause.build(
                 COLUMN, List.of(cond("AND", "Java", false), cond("AND", "AWS", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo(
+                "(((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%", "%AWS%");
       }
 
@@ -181,7 +201,7 @@ class FulltextConditionsWhereClauseTest {
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
             .isEqualTo(
-                "(((raw_content LIKE ? ESCAPE '\\')) OR ((raw_content LIKE ? ESCAPE '\\')))");
+                "(((raw_content ILIKE ? ESCAPE '\\')) OR ((raw_content ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%", "%AWS%");
       }
 
@@ -191,17 +211,37 @@ class FulltextConditionsWhereClauseTest {
        *
        * @given 列名式が "raw_content"、検索条件が AND の否定 "Python" を1件
        * @when build を実行する
-       * @then {@code (((raw_content IS NULL OR raw_content NOT LIKE ? ESCAPE '\\')))}
+       * @then {@code (((raw_content IS NULL OR raw_content NOT ILIKE ? ESCAPE '\\')))}
        *     を返し、"%Python%" を値として返す
        */
       @Test
-      void 含まない条件の場合_列がNULLの行も含むNOT条件を返す() {
+      void 含まない条件の場合_列がNULLの行も含むNOT_ILIKE条件を返す() {
         FulltextConditionsWhereClause.Built built =
             FulltextConditionsWhereClause.build(COLUMN, List.of(cond("AND", "Python", true)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content IS NULL OR raw_content NOT LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((raw_content IS NULL OR raw_content NOT ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Python%");
+      }
+
+      /**
+       * 小文字の否定キーワードを指定した場合に、大文字・小文字を区別せず除外する NOT ILIKE 条件を返すことを確かめる。 既存の pg_trgm GIN
+       * インデックスを活用しつつ大文字・小文字を問わず除外するためである。
+       *
+       * @given 列名式が "raw_content"、検索条件が AND の否定 "java" を1件
+       * @when build を実行する
+       * @then {@code (((raw_content IS NULL OR raw_content NOT ILIKE ? ESCAPE '\\')))} と "%java%"
+       *     を返す
+       */
+      @Test
+      void 小文字キーワードの否定条件の場合_NOT_ILIKE条件を返す() {
+        FulltextConditionsWhereClause.Built built =
+            FulltextConditionsWhereClause.build(COLUMN, List.of(cond("AND", "java", true)));
+
+        assertThat(built.getWhereClauseWithoutWhereKeyword())
+            .isEqualTo("(((raw_content IS NULL OR raw_content NOT ILIKE ? ESCAPE '\\')))")
+            .doesNotContainIgnoringCase("LOWER(");
+        assertThat(built.getLikeParams()).containsExactly("%java%");
       }
 
       /**
@@ -218,7 +258,8 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, List.of(cond("AND", "Java", false), cond("XOR", "AWS", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo(
+                "(((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))");
       }
 
       /**
@@ -235,7 +276,8 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, List.of(cond("AND", "Java", false), cond(null, "AWS", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo(
+                "(((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))");
       }
 
       /**
@@ -252,18 +294,19 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, List.of(cond("OR", "Java", false), cond("AND", "AWS", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo(
+                "(((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))");
       }
 
       /**
-       * 検索語の LIKE の特殊文字をエスケープして前後に % を付けることを確かめる。 キーワードの % や _ を部分一致の記号として解釈させないためである。
+       * 検索語の ILIKE の特殊文字をエスケープして前後に % を付けることを確かめる。 キーワードの % や _ を部分一致の記号として解釈させないためである。
        *
        * @given 列名式が "raw_content"、検索条件が AND の "a%_\\b"
        * @when build を実行する
        * @then 特殊文字をエスケープした "%a\\%\\_\\\\b%" を値として返す
        */
       @Test
-      void 検索語にLIKEの特殊文字を含む場合_エスケープした検索語を返す() {
+      void 検索語にILIKEの特殊文字を含む場合_エスケープした検索語を返す() {
         FulltextConditionsWhereClause.Built built =
             FulltextConditionsWhereClause.build(COLUMN, List.of(cond("AND", "a%_\\b", false)));
 
@@ -299,7 +342,7 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, Arrays.asList(null, cond("AND", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((raw_content ILIKE ? ESCAPE '\\')))");
       }
 
       /**
@@ -316,7 +359,7 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, Arrays.asList(null, cond("OR", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((raw_content ILIKE ? ESCAPE '\\')))");
       }
 
       /**
@@ -333,7 +376,8 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, Arrays.asList(cond("AND", "Java", false), null, cond("AND", "AWS", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\') AND (raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo(
+                "(((raw_content ILIKE ? ESCAPE '\\') AND (raw_content ILIKE ? ESCAPE '\\')))");
       }
     }
 
@@ -448,7 +492,7 @@ class FulltextConditionsWhereClauseTest {
                 COLUMN, List.of(cond("AND", "Java", false), cond("OR", "  ", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((raw_content ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%");
       }
 
@@ -457,7 +501,7 @@ class FulltextConditionsWhereClauseTest {
        *
        * @given 列名式が "_"、検索条件が AND の "Java" を1件
        * @when build を実行する
-       * @then {@code (((_ LIKE ? ESCAPE '\\')))} を返す
+       * @then {@code (((_ ILIKE ? ESCAPE '\\')))} を返す
        */
       @Test
       void 列名式がアンダースコアだけの場合_検索語を1件含む条件式を返す() {
@@ -465,7 +509,7 @@ class FulltextConditionsWhereClauseTest {
             FulltextConditionsWhereClause.build("_", List.of(cond("AND", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((_ LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((_ ILIKE ? ESCAPE '\\')))");
       }
 
       /**
@@ -473,7 +517,7 @@ class FulltextConditionsWhereClauseTest {
        *
        * @given 列名式が "p.raw_content"、検索条件が AND の "Java" を1件
        * @when build を実行する
-       * @then {@code (((p.raw_content LIKE ? ESCAPE '\\')))} を返す
+       * @then {@code (((p.raw_content ILIKE ? ESCAPE '\\')))} を返す
        */
       @Test
       void 列名式にテーブル名を付ける場合_テーブル名付きの条件式を返す() {
@@ -482,7 +526,7 @@ class FulltextConditionsWhereClauseTest {
                 "p.raw_content", List.of(cond("AND", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((p.raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((p.raw_content ILIKE ? ESCAPE '\\')))");
       }
     }
   }
@@ -494,14 +538,14 @@ class FulltextConditionsWhereClauseTest {
     class 正常系 {
 
       /**
-       * 含む条件を複数の列に指定した場合に、各列の LIKE を OR で連結することを確かめる。 どの列かに検索語があれば対象にするためである。
+       * 含む条件を複数の列に指定した場合に、各列の ILIKE を OR で連結することを確かめる。 どの列かに検索語があれば対象にするためである。
        *
        * @given 主カラムが "p.raw_content"、副カラムが "s.file_content_summary"、検索条件が AND の "Java"
        * @when buildForMultipleColumns を実行する
-       * @then 2つの列の LIKE を OR で連結した条件式を返し、検索語を列の数だけ返す
+       * @then 2つの列の ILIKE を OR で連結した条件式を返し、検索語を列の数だけ返す
        */
       @Test
-      void 含む条件を複数の列に指定する場合_各列のLIKEをORで連結した条件式を返す() {
+      void 含む条件を複数の列に指定する場合_各列のILIKEをORで連結した条件式を返す() {
         FulltextConditionsWhereClause.Built built =
             FulltextConditionsWhereClause.buildForMultipleColumns(
                 "p.raw_content",
@@ -510,7 +554,7 @@ class FulltextConditionsWhereClauseTest {
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
             .isEqualTo(
-                "(((p.raw_content LIKE ? ESCAPE '\\' OR s.file_content_summary LIKE ? ESCAPE '\\')))");
+                "(((p.raw_content ILIKE ? ESCAPE '\\' OR s.file_content_summary ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%", "%Java%");
       }
 
@@ -532,9 +576,9 @@ class FulltextConditionsWhereClauseTest {
         assertThat(built.getWhereClauseWithoutWhereKeyword())
             .isEqualTo(
                 "((("
-                    + "(p.raw_content IS NULL OR p.raw_content NOT LIKE ? ESCAPE '\\')"
+                    + "(p.raw_content IS NULL OR p.raw_content NOT ILIKE ? ESCAPE '\\')"
                     + " AND "
-                    + "(s.file_content_summary IS NULL OR s.file_content_summary NOT LIKE ? ESCAPE '\\')"
+                    + "(s.file_content_summary IS NULL OR s.file_content_summary NOT ILIKE ? ESCAPE '\\')"
                     + ")))");
         assertThat(built.getLikeParams()).containsExactly("%Python%", "%Python%");
       }
@@ -544,7 +588,7 @@ class FulltextConditionsWhereClauseTest {
        *
        * @given 主カラムが "p.raw_content"、副カラムが空のリスト、検索条件が AND の "Java"
        * @when buildForMultipleColumns を実行する
-       * @then {@code (((p.raw_content LIKE ? ESCAPE '\\')))} を返す
+       * @then {@code (((p.raw_content ILIKE ? ESCAPE '\\')))} を返す
        */
       @Test
       void 副カラムが無い場合_主カラムだけの条件式を返す() {
@@ -553,7 +597,7 @@ class FulltextConditionsWhereClauseTest {
                 "p.raw_content", Collections.emptyList(), List.of(cond("AND", "Java", false)));
 
         assertThat(built.getWhereClauseWithoutWhereKeyword())
-            .isEqualTo("(((p.raw_content LIKE ? ESCAPE '\\')))");
+            .isEqualTo("(((p.raw_content ILIKE ? ESCAPE '\\')))");
         assertThat(built.getLikeParams()).containsExactly("%Java%");
       }
 
@@ -576,10 +620,10 @@ class FulltextConditionsWhereClauseTest {
         assertThat(built.getWhereClauseWithoutWhereKeyword())
             .isEqualTo(
                 "("
-                    + "((p.raw_content LIKE ? ESCAPE '\\' OR s.file_content_summary LIKE ? ESCAPE '\\'))"
+                    + "((p.raw_content ILIKE ? ESCAPE '\\' OR s.file_content_summary ILIKE ? ESCAPE '\\'))"
                     + " OR "
-                    + "(((p.raw_content IS NULL OR p.raw_content NOT LIKE ? ESCAPE '\\')"
-                    + " AND (s.file_content_summary IS NULL OR s.file_content_summary NOT LIKE ? ESCAPE '\\')))"
+                    + "(((p.raw_content IS NULL OR p.raw_content NOT ILIKE ? ESCAPE '\\')"
+                    + " AND (s.file_content_summary IS NULL OR s.file_content_summary NOT ILIKE ? ESCAPE '\\')))"
                     + ")");
         assertThat(built.getLikeParams())
             .containsExactly("%Java%", "%Java%", "%Python%", "%Python%");
