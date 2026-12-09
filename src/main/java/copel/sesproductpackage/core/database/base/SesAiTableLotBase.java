@@ -12,7 +12,7 @@ import java.util.List;
 /**
  * 要員・案件の情報テーブルの Lot に共通する検索処理を持つ基底クラスです.
  *
- * <p>raw_content 列への全文検索（LIKE）と、類似度閾値によるベクトル検索（距離付き）を提供します。 派生クラスは、検索 SQL と距離付きの行変換を実装します。
+ * <p>raw_content 列への全文検索（ILIKE）と、類似度閾値によるベクトル検索（距離付き）を提供します。 派生クラスは、検索 SQL と距離付きの行変換を実装します。
  *
  * @param <E> Lot が保持するエンティティの型
  * @author Copel Co., Ltd.
@@ -134,7 +134,7 @@ public abstract class SesAiTableLotBase<E extends SesAiTableEntityBase> extends 
    *
    * @param connection DBコネクション
    * @param tenantId テナントID
-   * @param firstLikeQuery 1つ目のLIKE句の検索条件
+   * @param firstLikeQuery 1つ目のILIKE句の検索条件
    * @param query 検索条件リスト
    * @throws SQLException DB 操作（SQL の実行・結果の読み取り）に失敗した場合
    */
@@ -174,7 +174,7 @@ public abstract class SesAiTableLotBase<E extends SesAiTableEntityBase> extends 
    *
    * @param connection DBコネクション
    * @param tenantId テナントID
-   * @param firstLikeQuery 1つ目のLIKE句の検索条件
+   * @param firstLikeQuery 1つ目のILIKE句の検索条件
    * @param query 検索条件リスト
    * @param page ページ番号(1-based)
    * @param size 1ページあたりの件数

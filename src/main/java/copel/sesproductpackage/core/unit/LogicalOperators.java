@@ -41,15 +41,16 @@ public class LogicalOperators {
   }
 
   /**
-   * LIKE句を生成します.
+   * ILIKE句を生成します.
    *
-   * @return LIKE句
+   * @return ILIKE句
    */
   public String getLikeQuery() {
     if (this.logicOperator == null || this.columnName == null) {
       return null;
     } else {
-      return " " + this.logicOperator.name() + " " + this.columnName + " LIKE ?";
+      // 大文字・小文字を区別せず検索するため ILIKE を用いる
+      return " " + this.logicOperator.name() + " " + this.columnName + " ILIKE ?";
     }
   }
 

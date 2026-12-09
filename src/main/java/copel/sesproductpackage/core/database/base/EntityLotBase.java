@@ -232,7 +232,7 @@ public abstract class EntityLotBase<E extends EntityBase> implements Iterable<E>
    *
    * @param connection DBコネクション
    * @param tenantId テナントID
-   * @param baseSql 基底SQL(LIKE句の前まで)
+   * @param baseSql 基底SQL(ILIKE句の前まで)
    * @param columnName 検索対象カラム名
    * @param firstLikeQuery 最初の検索ワード
    * @param query 追加の検索条件リスト
@@ -293,7 +293,7 @@ public abstract class EntityLotBase<E extends EntityBase> implements Iterable<E>
    *
    * @param connection DBコネクション
    * @param tenantId テナントID
-   * @param baseSql 基底SQL(LIKE句の前まで)
+   * @param baseSql 基底SQL(ILIKE句の前まで)
    * @param columnName 検索対象カラム名
    * @param firstLikeQuery 最初の検索ワード
    * @param query 追加の検索条件リスト
@@ -395,12 +395,12 @@ public abstract class EntityLotBase<E extends EntityBase> implements Iterable<E>
   }
 
   /**
-   * 動的 WHERE 句（LIKE / NOT LIKE 等）でページング全文検索を実行します.
+   * 動的 WHERE 句（ILIKE / NOT ILIKE 等）でページング全文検索を実行します.
    *
    * @param connection DBコネクション
    * @param tenantId テナントID
    * @param selectSqlPrefix {@code SELECT ... FROM ... WHERE } まで（末尾に WHERE を含む）
-   * @param whereClauseWithoutWhere WHERE に続く条件式のみ（例: {@code (a LIKE ?) OR (b LIKE ?)}）
+   * @param whereClauseWithoutWhere WHERE に続く条件式のみ（例: {@code (a ILIKE ?) OR (b ILIKE ?)}）
    * @param likeParams プレースホルダに順にバインドする値
    * @param page ページ番号(1-based)
    * @param size 1ページあたりの件数
@@ -472,7 +472,7 @@ public abstract class EntityLotBase<E extends EntityBase> implements Iterable<E>
    * @param tenantId テナントID
    * @param selectSqlPrefix SELECT句から WHERE句の直前までのSQL（例：SELECT ... FROM ... INNER JOIN ... WHERE）
    * @param whereClauseWithoutWhere マージされたWHERE句（WHEREキーワード含まない）
-   * @param likeParams 全文検索のLIKEパラメータリスト
+   * @param likeParams 全文検索のILIKEパラメータリスト
    * @param filterParams 詳細フィルターのパラメータリスト
    * @param page ページ番号(1-based)
    * @param size 1ページあたりの件数
@@ -594,7 +594,7 @@ public abstract class EntityLotBase<E extends EntityBase> implements Iterable<E>
    *
    * @param stmt バインド対象の PreparedStatement
    * @param startIndex 開始パラメータインデックス
-   * @param likeParams 全文検索のLIKEパラメータリスト（null可）
+   * @param likeParams 全文検索のILIKEパラメータリスト（null可）
    * @param filterParams 詳細フィルターのパラメータリスト（null可）
    * @return 次のパラメータインデックス
    * @throws SQLException DB 操作（SQL の実行・結果の読み取り）に失敗した場合

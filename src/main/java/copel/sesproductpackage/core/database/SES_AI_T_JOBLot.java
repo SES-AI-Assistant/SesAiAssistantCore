@@ -83,12 +83,12 @@ public class SES_AI_T_JOBLot extends SesAiTableLotBase<SES_AI_T_JOB> {
           + "(office_requirements = 0 OR area = ?) AND 1 - (vector_data <=> ?::vector) >= ? "
           + "ORDER BY distance ASC";
 
-  /** 全文検索（raw_content の LIKE）用 SELECT 文（WHERE句を含む）. */
+  /** 全文検索（raw_content の ILIKE）用 SELECT 文（WHERE句を含む）. */
   private static final String SELECT_LIKE_SQL =
       "SELECT job_id, from_group, from_id, from_name, mail_subject, raw_content, content_summary, "
           + "unit_price, title, overview, must_skills, want_skills, start_date, "
           + "place, area, office_requirements, other_requirements, register_date, "
-          + "register_user, ttl, tenant_id FROM SES_AI_T_JOB WHERE raw_content LIKE ?";
+          + "register_user, ttl, tenant_id FROM SES_AI_T_JOB WHERE raw_content ILIKE ?";
 
   /** コンストラクタ. */
   public SES_AI_T_JOBLot() {
