@@ -168,6 +168,26 @@ class PersonDetailFilterConditionTest {
         assertThat(result.getWhereClauseWithoutWhereKeyword()).isEqualTo("p.organization = ?");
         assertThat(result.getParams()).containsExactly("1社先正社員");
       }
+
+      /**
+       * 社先0と所属形態の両方を指定した場合に、保存・表示側と同じ弊社所属と所属形態の連結で一致させることを確かめる。 社先0の要員は 0社先 ではなく 弊社所属
+       * として保存されているため、一致させる必要がある。
+       *
+       * @given N社先が 0、所属形態が "正社員"
+       * @when buildWhereClause を "p" で実行する
+       * @then "p.organization = ?" を返し、"弊社所属正社員" を値として持つ
+       */
+      @Test
+      void 社先0と所属形態を指定する場合_弊社所属形態の文字列で一致する条件式を返す() {
+        PersonDetailFilterCondition condition = new PersonDetailFilterCondition();
+        condition.setCompaniesTierNumber(0);
+        condition.setEmploymentType("正社員");
+
+        WhereClauseAndParams result = condition.buildWhereClause("p");
+
+        assertThat(result.getWhereClauseWithoutWhereKeyword()).isEqualTo("p.organization = ?");
+        assertThat(result.getParams()).containsExactly("弊社所属正社員");
+      }
     }
 
     @Nested

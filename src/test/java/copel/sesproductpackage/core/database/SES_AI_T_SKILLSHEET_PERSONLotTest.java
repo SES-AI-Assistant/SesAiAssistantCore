@@ -895,6 +895,37 @@ class SES_AI_T_SKILLSHEET_PERSONLotTest {
       }
 
       /**
+       * 社先0と所属形態の詳細条件を指定した全文検索で、所属の比較値に "弊社所属正社員" を設定することを確かめる。
+       * 検索側の所属文字列が保存側と一致し、自社正社員の要員を検索で取りこぼさないためである。
+       *
+       * @given 件数が 1 件、検索の結果が 1 行、キーワード "山田"、N社先が 0、所属形態が "正社員"
+       * @when searchByPersonOrSkillSheetSummaryWithDetailFilter を接続、テナントID "T001"、条件、詳細条件で実行する
+       * @then 件数に 1 を保持し、1件の一覧を返し、SQL に p.organization = ? が含まれ、"弊社所属正社員" がバインドされる
+       */
+      @MockDbConnection
+      @Test
+      void 社先0の所属条件を指定する場合_弊社所属形態で検索した一覧を返す(final Connection connection) throws SQLException {
+        PreparedStatement countStatement = stubCountAndRows(connection, 1L, row(false));
+        PersonDetailFilterCondition detail = new PersonDetailFilterCondition();
+        detail.setCompaniesTierNumber(0);
+        detail.setEmploymentType("正社員");
+        SES_AI_T_SKILLSHEET_PERSONLot lot = new SES_AI_T_SKILLSHEET_PERSONLot();
+
+        lot.searchByPersonOrSkillSheetSummaryWithDetailFilter(
+            connection,
+            TENANT_ID,
+            List.of(new FulltextCondition("AND", "山田", false)),
+            detail,
+            1,
+            10);
+
+        assertThat(lot.getTotalCount()).isEqualTo(1L);
+        assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce()).prepareStatement(contains("p.organization = ?"));
+        verify(countStatement).setString(3, "弊社所属正社員");
+      }
+
+      /**
        * 詳細条件が無い場合に全文検索の条件だけで件数と行を読み込むことを確かめる。 詳細条件を省いた検索も行えるようにする。
        *
        * @given 件数が 1 件、検索の結果が 1 行、キーワード "山田"、詳細条件が null
