@@ -16,32 +16,32 @@ class LogicalOperatorsTest {
     class 正常系 {
 
       /**
-       * 論理演算子とカラム名がある場合に LIKE 句を返すことを確かめる。 条件の演算子が無いと SQL の結合が崩れるので、条件が作れない場合は null にする。
+       * 論理演算子とカラム名がある場合に ILIKE 句を返すことを確かめる。 条件の演算子が無いと SQL の結合が崩れるので、条件が作れない場合は null にする。
        *
        * @given 論理演算子が AND、カラム名が "name"、値が "x"
        * @when getLikeQuery を実行する
-       * @then " AND name LIKE ?" を返す
+       * @then " AND name ILIKE ?" を返す
        */
       @Test
-      void 論理演算子とカラム名を指定した場合_LIKE句を返す() {
+      void 論理演算子とカラム名を指定した場合_ILIKE句を返す() {
         LogicalOperators operators = new LogicalOperators(LogicalOperatorType.AND, "name", "x");
 
-        assertThat(operators.getLikeQuery()).isEqualTo(" AND name LIKE ?");
+        assertThat(operators.getLikeQuery()).isEqualTo(" AND name ILIKE ?");
       }
 
       /**
-       * カラム名を後から設定すると LIKE 句に反映されることを確かめる。 SQL の断片の形式が変わると検索条件が壊れるので、形式を固定する。
+       * カラム名を後から設定すると ILIKE 句に反映されることを確かめる。 SQL の断片の形式が変わると検索条件が壊れるので、形式を固定する。
        *
        * @given 論理演算子が OR、カラム名が未設定、値が "x"
        * @when setColumnName を "col" で実行してから getLikeQuery を実行する
-       * @then " OR col LIKE ?" を返す
+       * @then " OR col ILIKE ?" を返す
        */
       @Test
-      void カラム名を設定した場合_LIKE句を返す() {
+      void カラム名を設定した場合_ILIKE句を返す() {
         LogicalOperators operators = new LogicalOperators(LogicalOperatorType.OR, "x");
         operators.setColumnName("col");
 
-        assertThat(operators.getLikeQuery()).isEqualTo(" OR col LIKE ?");
+        assertThat(operators.getLikeQuery()).isEqualTo(" OR col ILIKE ?");
       }
     }
 

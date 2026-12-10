@@ -824,6 +824,10 @@ class SES_AI_T_SKILLSHEET_PERSONLotTest {
 
         assertThat(lot.getTotalCount()).isEqualTo(1L);
         assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce())
+            .prepareStatement(
+                contains(
+                    "p.raw_content ILIKE ? ESCAPE '\\' OR s.file_content_summary ILIKE ? ESCAPE '\\'"));
       }
 
       /**
@@ -845,6 +849,10 @@ class SES_AI_T_SKILLSHEET_PERSONLotTest {
 
         assertThat(lot.getTotalCount()).isEqualTo(1L);
         assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce())
+            .prepareStatement(
+                contains(
+                    "p.raw_content ILIKE ? ESCAPE '\\' OR s.file_content_summary ILIKE ? ESCAPE '\\'"));
       }
     }
   }
@@ -880,6 +888,10 @@ class SES_AI_T_SKILLSHEET_PERSONLotTest {
 
         assertThat(lot.getTotalCount()).isEqualTo(1L);
         assertThat(lot.size()).isEqualTo(1);
+        verify(connection, atLeastOnce())
+            .prepareStatement(
+                contains(
+                    "p.raw_content ILIKE ? ESCAPE '\\' OR s.file_content_summary ILIKE ? ESCAPE '\\'"));
       }
 
       /**

@@ -43,7 +43,7 @@ class EntityLotBaseTest {
 
   /** テスト用の全文検索のSQL。 */
   private static final String SELECT_LIKE_SQL =
-      "SELECT id, name, tenant_id FROM TEST_TABLE WHERE name LIKE ?";
+      "SELECT id, name, tenant_id FROM TEST_TABLE WHERE name ILIKE ?";
 
   /** テナントIDを使う全テスト共通の値。 */
   private static final String TENANT_ID = "T001";
@@ -833,7 +833,7 @@ class EntityLotBaseTest {
         PreparedStatement statement =
             stubStatement(
                 connection,
-                " OR name LIKE ?",
+                " OR name ILIKE ?",
                 MockResultSetBuilder.builder().columns("id", "name", "tenant_id").build());
         List<LogicalOperators> query =
             Arrays.asList(
@@ -861,7 +861,7 @@ class EntityLotBaseTest {
         PreparedStatement statement =
             stubStatement(
                 connection,
-                "WHERE name LIKE ?",
+                "WHERE name ILIKE ?",
                 MockResultSetBuilder.builder().columns("id", "name", "tenant_id").build());
 
         new TestLot().selectByLikeQuery(connection, TENANT_ID, SELECT_LIKE_SQL, "name", "山", null);
@@ -883,7 +883,7 @@ class EntityLotBaseTest {
         PreparedStatement statement =
             stubStatement(
                 connection,
-                "WHERE name LIKE ?",
+                "WHERE name ILIKE ?",
                 MockResultSetBuilder.builder().columns("id", "name", "tenant_id").build());
 
         new TestLot()

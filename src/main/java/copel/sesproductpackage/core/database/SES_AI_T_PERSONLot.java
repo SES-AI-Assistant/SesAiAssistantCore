@@ -85,13 +85,13 @@ public class SES_AI_T_PERSONLot extends SesAiTableLotBase<SES_AI_T_PERSON> {
           + "ORDER BY register_date ASC, person_id ASC "
           + "LIMIT ? OFFSET ?";
 
-  /** 全文検索（raw_content の LIKE）用 SELECT 文（WHERE句を含む）. */
+  /** 全文検索（raw_content の ILIKE）用 SELECT 文（WHERE句を含む）. */
   private static final String SELECT_LIKE_SQL =
       "SELECT person_id, from_group, from_id, from_name, mail_subject, raw_content, "
           + "content_summary, file_id, unit_price, name, age, gender, nationality, "
           + "start_date, place, area, office_availability, organization, experiences, "
           + "ng_requirements, other_requirements, url, register_date, register_user, ttl, "
-          + "tenant_id FROM SES_AI_T_PERSON WHERE raw_content LIKE ?";
+          + "tenant_id FROM SES_AI_T_PERSON WHERE raw_content ILIKE ?";
 
   /** コンストラクタ. */
   public SES_AI_T_PERSONLot() {

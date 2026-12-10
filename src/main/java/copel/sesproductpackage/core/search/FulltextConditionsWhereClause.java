@@ -5,7 +5,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 全文検索用の WHERE 句（LIKE / NOT LIKE）を、UI と同じ OR 区切り・枠内 AND の論理で組み立てる.
+ * 全文検索用の WHERE 句（ILIKE / NOT ILIKE）を、UI と同じ OR 区切り・枠内 AND の論理で組み立てる.
  *
  * <p>演算子が OR の条件で区切った区間の中を AND、区間同士を OR で結ぶ。
  *
@@ -13,7 +13,7 @@ import java.util.List;
  *
  * <p>含まない条件では、列が NULL の行は検索語に一致しないとみなして残す。
  *
- * <p>NULL の行を NOT LIKE で除外すると、LEFT JOIN 先が無い行が消えるため。
+ * <p>NULL の行を NOT ILIKE で除外すると、LEFT JOIN 先が無い行が消えるため。
  *
  * @author Copel Co., Ltd.
  */
@@ -53,9 +53,11 @@ public final class FulltextConditionsWhereClause {
   /**
    * 複数の列に OR で照合する WHERE 句（WHERE キーワードなし）とパラメータを組み立てます.
    *
-   * <p>正のキーワード: {@code (primary LIKE ? OR nullable LIKE ?)}<br>
-   * 否定キーワード: {@code ((primary IS NULL OR primary NOT LIKE ?) AND (nullable IS NULL OR nullable NOT
-   * LIKE ?))}
+   * <p>大文字・小文字を区別しない PostgreSQL の ILIKE / NOT ILIKE を使用し、既存の pg_trgm GIN インデックスを活用する。
+   *
+   * <p>正のキーワード: {@code (primary ILIKE ? OR nullable ILIKE ?)}<br>
+   * 否定キーワード: {@code ((primary IS NULL OR primary NOT ILIKE ?) AND (nullable IS NULL OR nullable NOT
+   * ILIKE ?))}
    *
    * @param primaryColumn 主カラムの列名式。例: {@code p.raw_content}
    * @param nullableColumns 副カラムの列名式の一覧。LEFT JOIN で NULL になり得る列を指定する
@@ -129,20 +131,22 @@ public final class FulltextConditionsWhereClause {
         String term;
         if (condition.isNegated()) {
           // 列が NULL の行は「含まない」に入れるため、列ごとに IS NULL を加える
+          // 大文字・小文字を区別せず除外し、既存の pg_trgm GIN インデックスを活用するため NOT ILIKE を用いる
           List<String> notLike = new ArrayList<>();
           for (String column : columns) {
-            notLike.add("(" + column + " IS NULL OR " + column + " NOT LIKE ? ESCAPE '\\')");
+            notLike.add("(" + column + " IS NULL OR " + column + " NOT ILIKE ? ESCAPE '\\')");
           }
           term = notLike.size() == 1 ? notLike.get(0) : "(" + String.join(" AND ", notLike) + ")";
         } else {
+          // 大文字・小文字を区別せず一致させ、既存の pg_trgm GIN インデックスを活用するため ILIKE を用いる
           List<String> like = new ArrayList<>();
           for (String column : columns) {
-            like.add(column + " LIKE ? ESCAPE '\\'");
+            like.add(column + " ILIKE ? ESCAPE '\\'");
           }
           term = "(" + String.join(" OR ", like) + ")";
         }
         andClause.append(term);
-        // 検索語の LIKE 特殊文字（\ % _）をエスケープし、前後に % を付けた値を列の数だけ渡す
+        // 検索語の ILIKE 特殊文字（\ % _）をエスケープし、前後に % を付けた値を列の数だけ渡す
         String keyword = condition.getKeyword().trim();
         String pattern =
             "%" + keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
@@ -164,14 +168,14 @@ public final class FulltextConditionsWhereClause {
     /** WHERE キーワードを含まない条件式。 */
     private final String whereClauseWithoutWhereKeyword;
 
-    /** LIKE 句のプレースホルダに渡す値の並び。 */
+    /** ILIKE 句のプレースホルダに渡す値の並び。 */
     private final List<String> likeParams;
 
     /**
      * 結果を生成します.
      *
      * @param whereClauseWithoutWhereKeyword WHERE キーワードを含まない条件式
-     * @param likeParams LIKE 句のプレースホルダに渡す値の並び
+     * @param likeParams ILIKE 句のプレースホルダに渡す値の並び
      */
     Built(final String whereClauseWithoutWhereKeyword, final List<String> likeParams) {
       this.whereClauseWithoutWhereKeyword = whereClauseWithoutWhereKeyword;
@@ -188,7 +192,7 @@ public final class FulltextConditionsWhereClause {
     }
 
     /**
-     * LIKE 句のプレースホルダに渡す値を返します.
+     * ILIKE 句のプレースホルダに渡す値を返します.
      *
      * @return プレースホルダに渡す値の並び
      */
