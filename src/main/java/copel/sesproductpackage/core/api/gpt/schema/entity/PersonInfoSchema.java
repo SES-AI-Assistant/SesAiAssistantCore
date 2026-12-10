@@ -370,17 +370,15 @@ public class PersonInfoSchema {
      * 表示用文字列に変換します.
      *
      * <p>生成AIが雇用形態を返さず空のオブジェクトで答える場合がある。社先の数だけでは所属を表せず、 社先0を「弊社所属」と誤って保存しないよう、雇用形態が無いときは null を返す.
+     * 組み立て規則は {@link copel.sesproductpackage.core.unit.Organization} に委譲し、検索側と表記を統一する.
      *
      * @return 表示用文字列（例: "1社先正社員"）。雇用形態が無い場合は null
      */
     public String toDisplayString() {
-      if (this.employmentType == null) {
-        return null;
-      }
-      if (this.companiesTierNumber == 0) {
-        return String.format("弊社所属%s", this.employmentType.name());
-      }
-      return String.format("%d社先%s", this.companiesTierNumber, this.employmentType.name());
+      return new copel.sesproductpackage.core.unit.Organization(
+              this.companiesTierNumber,
+              this.employmentType == null ? null : this.employmentType.name())
+          .toDisplayString();
     }
   }
 

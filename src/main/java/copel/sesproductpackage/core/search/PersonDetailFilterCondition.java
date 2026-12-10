@@ -1,5 +1,6 @@
 package copel.sesproductpackage.core.search;
 
+import copel.sesproductpackage.core.unit.Organization;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -52,7 +53,8 @@ public class PersonDetailFilterCondition extends DetailFilterConditionBase {
    * この条件から WHERE句（WHERE キーワードなし）とパラメータリストを構築します.
    *
    * <p>単価は値を持たない {@link copel.sesproductpackage.core.unit.Money#empty()} の場合も条件に含めない。値が null のまま
-   * SQL のパラメータに渡すと組み立てに失敗するため。 「N社先」と所属形態は両方が指定されたときだけ、「N社先形態」の文字列全体で一致させる。
+   * SQL のパラメータに渡すと組み立てに失敗するため。 「N社先」と所属形態は両方が指定されたときだけ、保存・表示側と同一の表記規則（{@link
+   * Organization#toDisplayString()}）で一致させる。
    *
    * @param tableAlias テーブルエイリアス（例: "p"）。null または空の場合はエイリアスなしで構築
    * @return WHERE句とパラメータを含む {@link WhereClauseAndParams} オブジェクト
@@ -100,13 +102,10 @@ public class PersonDetailFilterCondition extends DetailFilterConditionBase {
       builder.and(builder.column("office_availability") + " >= ?", this.officeAvailability);
     }
 
-    // 所属フィルター（organizationは「N社先形態」フォーマット）
-    // companiesTierNumber と employmentType の両方が指定されている場合、
-    // 「N社先形態」という文字列全体で一致検索
-    if (this.companiesTierNumber != null
-        && this.employmentType != null
-        && !this.employmentType.isEmpty()) {
-      String organizationValue = this.companiesTierNumber + "社先" + this.employmentType;
+    // 所属フィルター（保存・表示側と同一の表記ルールで一致検索する）
+    String organizationValue =
+        new Organization(this.companiesTierNumber, this.employmentType).toDisplayString();
+    if (organizationValue != null) {
       builder.and(builder.column("organization") + " = ?", organizationValue);
     }
 
