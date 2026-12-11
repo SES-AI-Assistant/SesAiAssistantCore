@@ -8,6 +8,8 @@ import copel.sesproductpackage.core.unit.OriginalDateTime;
 import copel.sesproductpackage.core.util.OriginalStringUtils;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -40,7 +42,9 @@ public class JobInfoSchema {
 
   @Schema(
       title = "必須スキル",
-      description = "本文に必須として明記された経験、スキル等のリスト。本文に記載のない要件を推測で追加しないこと。必須要件の記載が無い場合は空リストとする。",
+      description =
+          "本文に必須として明記された経験、スキル等のリスト。本文に記載のない要件を推測で追加しないこと。"
+              + "所属記載・意向確認・「必須スキルを満たすこと」等の提案手続き条件は含めずother_requirementsへ入れ、必須スキルの記載が無い場合は空リストとする。",
       itemType = Requirements.class,
       required = true,
       maxItems = 10)
@@ -48,7 +52,7 @@ public class JobInfoSchema {
 
   @Schema(
       title = "尚可スキル",
-      description = "本文に尚可（歓迎）として明記された経験、スキル等のリスト。本文に記載のない要件を推測で追加しないこと。",
+      description = "本文に尚可（歓迎）として明記された経験、スキル等のリスト。本文に記載のない要件を推測で追加しないこと。提案手続き条件は含めないこと。",
       itemType = Requirements.class,
       maxItems = 10)
   private List<Requirements> wantList = null;
@@ -257,7 +261,8 @@ public class JobInfoSchema {
   /**
    * 案件情報のデータ構造妥当性を検証する.
    *
-   * <p>タイトルが空である場合や、募集実体のない案件を遮断します。
+   * <p>タイトルが空である場合や、必須スキル・尚可スキルのいずれにも有効なスキル要件（非空白の {@code perspective}
+   * を持つ要素）が存在しない場合は、募集実体のない案件として遮断します。
    *
    * @return 妥当な場合はtrue、不正な場合はfalse
    * @author Copel Co., Ltd.
@@ -268,26 +273,30 @@ public class JobInfoSchema {
       return false;
     }
 
-    // 募集実体のチェック（概要も必須スキルも存在しない場合は実体なしと判定）
-    boolean hasOverview = this.overview != null && !this.overview.strip().isEmpty();
-    boolean hasMustSkills = this.mustList != null && !this.mustList.isEmpty();
-    if (!hasOverview && !hasMustSkills) {
-      return false;
-    }
-    return true;
+    // 募集実体のチェック（mustList または wantList のいずれかに非空白の perspective を持つ要素が存在すること）
+    return Stream.of(this.mustList, this.wantList)
+        .filter(Objects::nonNull)
+        .flatMap(List::stream)
+        .anyMatch(req -> req != null && req.isValid());
   }
 
   // ================================================
   // フィールド用のクラス
   // ================================================
-  /** 案件の要件を表すスキーマです。 */
+  /**
+   * 案件の要件を表すスキーマです.
+   *
+   * @author Copel Co., Ltd.
+   */
   @Data
   @NoArgsConstructor
   @AllArgsConstructor
   public static class Requirements {
     @Schema(
         title = "要求項目",
-        description = "本文に明記された要求経験、スキル、観点など。本文の表現を言い換えたり一般化したりせず、記載どおりに抽出すること。",
+        description =
+            "本文に明記された具体的な要求経験・スキル（所属記載・意向確認・必須スキル充足等の提案手続き条件や、「〇〇案件全般」等の募集領域名そのものは不可）。"
+                + "本文の表現を言い換えたり一般化したりせず、記載どおりに抽出すること。",
         maxLength = 30,
         required = true,
         example = "SpringBootを利用した開発経験")
@@ -303,5 +312,15 @@ public class JobInfoSchema {
         gt = 0,
         example = "36")
     private Integer durationMonths = null;
+
+    /**
+     * 要件の記載が有効（非空白の {@code perspective} を持つ）かどうかを判定します.
+     *
+     * @return {@code perspective} が null でなく非空白の場合は true、それ以外は false
+     * @author Copel Co., Ltd.
+     */
+    public boolean isValid() {
+      return this.perspective != null && !this.perspective.strip().isEmpty();
+    }
   }
 }
