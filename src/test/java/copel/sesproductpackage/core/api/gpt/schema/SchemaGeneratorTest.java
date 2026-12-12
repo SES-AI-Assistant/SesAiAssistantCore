@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import copel.sesproductpackage.core.api.gpt.schema.entity.ContentParseSchema;
 import copel.sesproductpackage.core.api.gpt.schema.entity.JobInfoSchema;
 import copel.sesproductpackage.core.api.gpt.schema.entity.PersonInfoSchema;
 import copel.sesproductpackage.core.api.gpt.schema.entity.SkillsheetInfoSchema;
@@ -508,6 +509,50 @@ class SchemaGeneratorTest {
             property(SchemaGenerator.generate(TodayInDescription.class), "plain");
 
         assertThat(plain).containsEntry("description", "日付を付けない項目。");
+      }
+
+      /**
+       * 本文分類スキーマの説明に一覧配信や外部URL共有や営業案内を Unknown とする指示を含むことを確かめる。 案件や要員の個別要件がない本文を誤って登録しないからである。
+       *
+       * @given 入力が ContentParseSchema である
+       * @when generate を ContentParseSchema で呼び出す
+       * @then type の description に個別要件がない一覧や外部URL共有や営業案内を Unknown とする指示を含むスキーマを返す
+       */
+      @Test
+      void 入力が本文分類スキーマの場合_一覧配信や外部URL共有や営業案内をUnknownとするスキーマを返す() {
+        Map<String, Object> schema = SchemaGenerator.generate(ContentParseSchema.class);
+        Map<String, Object> informations = property(schema, "informations");
+        Map<String, Object> infoProps = properties(castMap(informations.get("items")));
+        Map<String, Object> type = castMap(infoProps.get("type"));
+
+        assertThat(String.valueOf(type.get("description")))
+            .contains("個別案件ごとの具体的な要求スキル・経験要件が本文中に明記された募集を「JOB」とする")
+            .contains("スキル要件のない見出し一覧、「〇〇案件全般」等の抽象的な募集領域紹介はJOBにせず「Unknown」とすること")
+            .contains("個別要件のない案件・要員一覧配信")
+            .contains("スプレッドシート等の外部URL共有案内")
+            .contains("営業案内");
+      }
+
+      /**
+       * 案件情報スキーマのスキル項目の説明に提案手続き条件や抽象的な領域名を含めない指示を含むことを確かめる。 技術要件以外の注意書きをスキル項目に混入させないからである。
+       *
+       * @given 入力が JobInfoSchema である
+       * @when generate を JobInfoSchema で呼び出す
+       * @then must_list と want_list と perspective の description に提案手続き条件を除外する指示を持つスキーマを返す
+       */
+      @Test
+      void 入力が案件情報の場合_必須と尚可スキルに提案手続きの注意事項を含めないスキーマを返す() {
+        Map<String, Object> schema = SchemaGenerator.generate(JobInfoSchema.class);
+        Map<String, Object> mustList = property(schema, "must_list");
+        Map<String, Object> wantList = property(schema, "want_list");
+        Map<String, Object> requirementProps = properties(castMap(mustList.get("items")));
+        Map<String, Object> perspective = castMap(requirementProps.get("perspective"));
+
+        assertThat(String.valueOf(mustList.get("description")))
+            .contains("所属記載・意向確認・「必須スキルを満たすこと」等の提案手続き条件は含めずother_requirementsへ入れ");
+        assertThat(String.valueOf(wantList.get("description"))).contains("提案手続き条件は含めないこと。");
+        assertThat(String.valueOf(perspective.get("description")))
+            .contains("所属記載・意向確認・必須スキル充足等の提案手続き条件や、「〇〇案件全般」等の募集領域名そのものは不可");
       }
     }
 

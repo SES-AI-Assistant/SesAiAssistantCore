@@ -6,6 +6,7 @@ import copel.sesproductpackage.core.unit.Money;
 import copel.sesproductpackage.tools.testsupport.clock.FixedClock;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -481,6 +482,22 @@ class JobInfoSchemaTest {
       }
 
       /**
+       * 概要が未設定でも必須スキルに有効な要求項目があれば有効と判定することを確かめる。 概要が任意の案件で必須スキルから募集内容を確認できるからである。
+       *
+       * @given 案件名 案件A と必須スキル Java が設定され、概要が未設定である
+       * @when isValid を呼び出す
+       * @then true を返す
+       */
+      @Test
+      void 概要が未設定でも必須スキルがある場合_trueを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setMustList(List.of(requirement("Java", 12)));
+
+        assertThat(schema.isValid()).isTrue();
+      }
+
+      /**
        * 概要が無くても必須スキルがあれば有効と判定することを確かめる。 概要が空でも必須スキルで案件の内容を判断できるため、登録の対象から外さないことを守る。
        *
        * @given 案件名 "案件A" があり、概要が空白だけで、必須スキルが1件ある
@@ -492,6 +509,72 @@ class JobInfoSchemaTest {
         JobInfoSchema schema = new JobInfoSchema();
         schema.setTitle("案件A");
         schema.setOverview("  ");
+        schema.setMustList(List.of(requirement("Java", 12)));
+
+        assertThat(schema.isValid()).isTrue();
+      }
+
+      /**
+       * 必須スキルが無くても尚可スキルに有効な要求項目があれば有効と判定することを確かめる。 尚可スキルだけで募集要件が記載されている案件も登録するからである。
+       *
+       * @given 案件名 案件A と尚可スキル Spring が設定され、概要と必須スキルが未設定である
+       * @when isValid を呼び出す
+       * @then true を返す
+       */
+      @Test
+      void 必須スキルが無くても尚可スキルがある場合_trueを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setWantList(List.of(requirement("Spring", 6)));
+
+        assertThat(schema.isValid()).isTrue();
+      }
+
+      /**
+       * 必須スキルが空で尚可スキルに有効な要求項目があれば有効と判定することを確かめる。 必須スキルが空リストでも尚可スキルから技術要件を把握できるからである。
+       *
+       * @given 案件名 案件A と空の必須スキルと尚可スキル Spring が設定されている
+       * @when isValid を呼び出す
+       * @then true を返す
+       */
+      @Test
+      void 必須スキルが空で尚可スキルがある場合_trueを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setMustList(List.of());
+        schema.setWantList(List.of(requirement("Spring", 6)));
+
+        assertThat(schema.isValid()).isTrue();
+      }
+
+      /**
+       * 必須スキルが空白要素だけでも尚可スキルに有効な要求項目があれば有効と判定することを確かめる。 一方のスキル一覧に空の要素があっても他方に有効な要件があれば登録するからである。
+       *
+       * @given 案件名 案件A と空白だけの必須スキルと尚可スキル Spring が設定されている
+       * @when isValid を呼び出す
+       * @then true を返す
+       */
+      @Test
+      void 必須スキルが空白要素のみでも尚可スキルに有効要素がある場合_trueを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setMustList(List.of(requirement("   ", null)));
+        schema.setWantList(List.of(requirement("Spring", 6)));
+
+        assertThat(schema.isValid()).isTrue();
+      }
+
+      /**
+       * 案件名が Unknown でも有効なスキル要件があれば有効と判定することを確かめる。 案件名の固定語一覧で一律に除外せずスキル実体の有無で判定するからである。
+       *
+       * @given 案件名 Unknown と必須スキル Java が設定されている
+       * @when isValid を呼び出す
+       * @then true を返す
+       */
+      @Test
+      void 案件名がUnknownでも有効なスキル要件がある場合_trueを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("Unknown");
         schema.setMustList(List.of(requirement("Java", 12)));
 
         assertThat(schema.isValid()).isTrue();
@@ -515,6 +598,24 @@ class JobInfoSchemaTest {
 
         assertThat(schema.isValid()).isFalse();
       }
+
+      /**
+       * 概要があっても必須スキルと尚可スキルが両方未設定の場合に無効と判定することを確かめる。 概要のみの案件は具体的なスキル要件がなく募集実体がないからである。
+       *
+       * @given 案件名 案件A と概要 概要B が設定され、必須スキルと尚可スキルが未設定である
+       * @when isValid を呼び出す
+       * @then false を返す
+       */
+      @Test
+      void 必須スキルと尚可スキルが両方nullで概要がある場合_falseを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setOverview("概要B");
+        schema.setMustList(null);
+        schema.setWantList(null);
+
+        assertThat(schema.isValid()).isFalse();
+      }
     }
 
     @Nested
@@ -531,6 +632,21 @@ class JobInfoSchemaTest {
       void 案件名が空白だけの場合_falseを返す() {
         JobInfoSchema schema = fullSchema();
         schema.setTitle("  ");
+
+        assertThat(schema.isValid()).isFalse();
+      }
+
+      /**
+       * 案件名が全角空白だけの場合に無効と判定することを確かめる。 全角空白だけの案件名も未記載と同じく識別できないからである。
+       *
+       * @given 案件名が全角空白で、概要と必須スキルが設定されている
+       * @when isValid を呼び出す
+       * @then false を返す
+       */
+      @Test
+      void 案件名が全角空白だけの場合_falseを返す() {
+        JobInfoSchema schema = fullSchema();
+        schema.setTitle("　");
 
         assertThat(schema.isValid()).isFalse();
       }
@@ -563,6 +679,59 @@ class JobInfoSchemaTest {
         JobInfoSchema schema = new JobInfoSchema();
         schema.setTitle("案件A");
         schema.setMustList(null);
+
+        assertThat(schema.isValid()).isFalse();
+      }
+
+      /**
+       * 概要があっても必須スキルと尚可スキルが両方空の場合に無効と判定することを確かめる。 スキル要件が0件の案件は一覧配信や営業案内の誤抽出であり登録対象外とするからである。
+       *
+       * @given 案件名 案件A と概要 概要B が設定され、必須スキルと尚可スキルが空である
+       * @when isValid を呼び出す
+       * @then false を返す
+       */
+      @Test
+      void 必須スキルと尚可スキルが両方空の場合_falseを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setOverview("概要B");
+        schema.setMustList(List.of());
+        schema.setWantList(List.of());
+
+        assertThat(schema.isValid()).isFalse();
+      }
+
+      /**
+       * 必須スキルが未設定要素のみで尚可スキルが未設定の場合に無効と判定することを確かめる。 リストに空要素だけが入っていても例外にせず実体なしとして遮断するからである。
+       *
+       * @given 案件名 案件A が設定され、必須スキルが null 要素のみ、尚可スキルが未設定である
+       * @when isValid を呼び出す
+       * @then false を返す
+       */
+      @Test
+      void 必須スキルがnull要素のみで尚可スキルがnullの場合_falseを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setMustList(Arrays.asList((JobInfoSchema.Requirements) null));
+        schema.setWantList(null);
+
+        assertThat(schema.isValid()).isFalse();
+      }
+
+      /**
+       * 必須スキルと尚可スキルの要素が空白の要求項目だけの場合に無効と判定することを確かめる。 空白の要件要素しか持たない案件は募集実体がないからである。
+       *
+       * @given 案件名 案件A に対し、必須スキルと尚可スキルが null や空文字や空白のみの要素である
+       * @when isValid を呼び出す
+       * @then false を返す
+       */
+      @Test
+      void 必須スキルと尚可スキルが空白のperspectiveのみの場合_falseを返す() {
+        JobInfoSchema schema = new JobInfoSchema();
+        schema.setTitle("案件A");
+        schema.setMustList(
+            List.of(requirement(null, null), requirement("", null), requirement("  ", 12)));
+        schema.setWantList(List.of(requirement("　", 6)));
 
         assertThat(schema.isValid()).isFalse();
       }
