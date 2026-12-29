@@ -85,15 +85,18 @@ public class PersonInfoSchema {
       required = true,
       type = "number",
       example = "80")
-  private BigDecimal priceInMan;
+  private BigDecimal personPriceLowerInMan;
 
   /**
    * 希望単価を Money 値オブジェクト（円単位）で取得します.
    *
+   * <p>要員の希望単価はフィールド名を {@code personPriceLowerInMan} にして、案件側の単価 {@code jobPriceUpperInMan} と AI
+   * への指示が混ざらないようにしている。項目名が同じだと指示が混ざり、幅のある単価で上限と下限が逆になることがあったため。
+   *
    * @return 円単位の Money インスタンス
    */
   public Money getPrice() {
-    return Money.toSesUnitFromMan(this.priceInMan);
+    return Money.toSesUnitFromMan(this.personPriceLowerInMan);
   }
 
   // 署名欄の住所や通勤条件を名指しで除外する書き方では、かえってその住所を拾うことを検証で確認したため、
