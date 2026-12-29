@@ -554,6 +554,70 @@ class SchemaGeneratorTest {
         assertThat(String.valueOf(perspective.get("description")))
             .contains("所属記載・意向確認・必須スキル充足等の提案手続き条件や、「〇〇案件全般」等の募集領域名そのものは不可");
       }
+
+      /**
+       * 案件と要員の単価を別の項目名で出力し、それぞれの側にだけ現れることを確かめる。 同じ項目名のままだと AI が案件と要員の単価を取り違えて登録するので、項目名を分けた仕様を守る。
+       *
+       * @given 本文分類スキーマを対象クラスとする
+       * @when generate を ContentParseSchema で呼び出す
+       * @then 要員情報は person_price_lower_in_man だけを、案件情報は job_price_upper_in_man だけを項目に持つ
+       */
+      @Test
+      void 本文分類スキーマの場合_案件と要員の単価の項目名を返す() {
+        List<Map<String, Object>> cases =
+            summaryCases(SchemaGenerator.generate(ContentParseSchema.class));
+        Map<String, Object> person = caseOf(cases, "要員情報");
+        Map<String, Object> job = caseOf(cases, "案件情報");
+
+        assertThat(properties(person))
+            .containsKey("person_price_lower_in_man")
+            .doesNotContainKeys("job_price_upper_in_man", "price_in_man");
+        assertThat(properties(job))
+            .containsKey("job_price_upper_in_man")
+            .doesNotContainKeys("person_price_lower_in_man", "price_in_man");
+        assertThat(requiredOf(person))
+            .contains("person_price_lower_in_man")
+            .doesNotContain("job_price_upper_in_man", "price_in_man");
+        assertThat(requiredOf(job))
+            .contains("job_price_upper_in_man")
+            .doesNotContain("person_price_lower_in_man", "price_in_man");
+      }
+
+      /**
+       * 単価の項目の指示文のタイトル、説明、型、例が変更前と同じ文字列であることを確かめる。 指示文を変えると AI の出力が変わるため、項目名だけを変えた仕様を守る。
+       *
+       * @given 本文分類スキーマを対象クラスとする
+       * @when generate を ContentParseSchema で呼び出す
+       * @then 要員の希望単価と案件の単価の項目が、変更前と同じタイトル・説明・型・例を持つ
+       */
+      @Test
+      void 単価の項目の場合_指示文は変更前と同じ文字列を返す() {
+        List<Map<String, Object>> cases =
+            summaryCases(SchemaGenerator.generate(ContentParseSchema.class));
+
+        assertThat(properties(caseOf(cases, "要員情報")).get("person_price_lower_in_man"))
+            .isEqualTo(
+                Map.of(
+                    "type",
+                    "number",
+                    "title",
+                    "希望単価（万円）",
+                    "description",
+                    "月額希望単価を万円単位の数値で設定。例: 80万/800,000円/800K→80、65.5万→65.5、時給2500円(160h)→40。幅がある場合は希望下限。スキル見合い・応相談・未記載は0。",
+                    "example",
+                    "80"));
+        assertThat(properties(caseOf(cases, "案件情報")).get("job_price_upper_in_man"))
+            .isEqualTo(
+                Map.of(
+                    "type",
+                    "number",
+                    "title",
+                    "単価（万円）",
+                    "description",
+                    "月額単価を万円単位の数値で設定。例: 185万→185、80万/800,000円/800K→80、65.5万→65.5、時給3000円(160h)→48。幅がある場合は上限。スキル見合い・応相談・未記載は999。",
+                    "example",
+                    "185"));
+      }
     }
 
     @Nested
@@ -1088,6 +1152,44 @@ class SchemaGeneratorTest {
   @SuppressWarnings("unchecked")
   private static Map<String, Object> castMap(final Object value) {
     return (Map<String, Object>) value;
+  }
+
+  /**
+   * 本文分類スキーマの情報種別ごとの定義（anyOf のケース）を取り出す.
+   *
+   * @param schema 生成したスキーマ
+   * @return 情報種別ごとのケースの一覧
+   */
+  @SuppressWarnings("unchecked")
+  private static List<Map<String, Object>> summaryCases(final Map<String, Object> schema) {
+    Map<String, Object> items = castMap(property(schema, "informations").get("items"));
+    return (List<Map<String, Object>>) property(items, "summary").get("anyOf");
+  }
+
+  /**
+   * タイトルが一致するケースを取り出す.
+   *
+   * @param cases 情報種別ごとのケースの一覧
+   * @param title 取り出すケースのタイトル
+   * @return タイトルが一致するケース
+   */
+  private static Map<String, Object> caseOf(
+      final List<Map<String, Object>> cases, final String title) {
+    return cases.stream()
+        .filter(c -> title.equals(c.get("title")))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("ケースが見つからない: " + title));
+  }
+
+  /**
+   * ケースの必須項目の一覧を取り出す.
+   *
+   * @param kase 情報種別のケース
+   * @return 必須項目の一覧
+   */
+  @SuppressWarnings("unchecked")
+  private static List<String> requiredOf(final Map<String, Object> kase) {
+    return (List<String>) kase.get("required");
   }
 
   /**

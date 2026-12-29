@@ -30,7 +30,7 @@ class PersonInfoSchemaTest {
       @Test
       void 単価が65万円の場合_円に換算した金額を返す() {
         PersonInfoSchema schema = new PersonInfoSchema();
-        schema.setPriceInMan(new BigDecimal("65"));
+        schema.setPersonPriceLowerInMan(new BigDecimal("65"));
 
         assertThat(schema.getPrice()).isEqualTo(new Money(650000L));
       }
@@ -629,7 +629,7 @@ class PersonInfoSchemaTest {
     schema.setGender(Gender.Man);
     schema.setNationality("日本");
     schema.setStartYearMonth("2026/4");
-    schema.setPriceInMan(new BigDecimal("65"));
+    schema.setPersonPriceLowerInMan(new BigDecimal("65"));
     schema.setPlace("東京都");
     schema.setOfficeAvailability(5);
     schema.setOrganization(organization(0, PersonInfoSchema.EmploymentType.正社員));

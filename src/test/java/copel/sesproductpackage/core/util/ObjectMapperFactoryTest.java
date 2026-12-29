@@ -3,8 +3,12 @@ package copel.sesproductpackage.core.util;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import copel.sesproductpackage.core.api.gpt.schema.entity.ContentParseSchema;
+import copel.sesproductpackage.core.api.gpt.schema.entity.JobInfoSchema;
+import copel.sesproductpackage.core.api.gpt.schema.entity.PersonInfoSchema;
 import copel.sesproductpackage.core.unit.InformationType;
+import copel.sesproductpackage.core.unit.Money;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -87,10 +91,75 @@ class ObjectMapperFactoryTest {
         assertThat(schema.getInformations().get(0).getType()).isEqualTo(InformationType.Unknown);
         assertThat(schema.getInformations().get(0).getSummary()).isNull();
       }
+
+      /**
+       * 案件の単価を job_price_upper_in_man の項目名で読み込むことを確かめる。 案件と要員の単価を取り違えないように、案件側の項目名で読み込めることを守る。
+       *
+       * @given 項目 job_price_upper_in_man が 60 の JSON
+       * @when OBJECT_MAPPER で JobInfoSchema に読み込む
+       * @then 単価が 60 万円を換算した 600000 円を返す
+       */
+      @Test
+      void 案件の単価項目名の場合_円に換算した単価を返す() throws Exception {
+        JobInfoSchema schema =
+            ObjectMapperFactory.OBJECT_MAPPER.readValue(
+                "{\"job_price_upper_in_man\":60}", JobInfoSchema.class);
+
+        assertThat(schema.getPrice()).isEqualTo(new Money(600000L));
+      }
+
+      /**
+       * 要員の単価を person_price_lower_in_man の項目名で読み込むことを確かめる。 要員側の希望単価を案件側と分けて読み込めることを守る。
+       *
+       * @given 項目 person_price_lower_in_man が 65 の JSON
+       * @when OBJECT_MAPPER で PersonInfoSchema に読み込む
+       * @then 単価が 65 万円を換算した 650000 円を返す
+       */
+      @Test
+      void 要員の単価項目名の場合_円に換算した単価を返す() throws Exception {
+        PersonInfoSchema schema =
+            ObjectMapperFactory.OBJECT_MAPPER.readValue(
+                "{\"person_price_lower_in_man\":65}", PersonInfoSchema.class);
+
+        assertThat(schema.getPrice()).isEqualTo(new Money(650000L));
+      }
     }
 
     @Nested
     class 異常系 {
+
+      /**
+       * 旧項目名 price_in_man を含む出力は、読み込みの例外として扱うことを確かめる。 案件と要員の単価を同じ項目名で受けると取り違えが起きるので、旧項目名は読み込ませない。
+       *
+       * @given 旧項目名 price_in_man を含む JSON
+       * @when OBJECT_MAPPER で JobInfoSchema に読み込む
+       * @then 未知の項目の例外を投げる
+       */
+      @Test
+      void 旧項目名price_in_manを含む場合_読み込みの例外を投げる() {
+        assertThatThrownBy(
+                () ->
+                    ObjectMapperFactory.OBJECT_MAPPER.readValue(
+                        "{\"price_in_man\":60}", JobInfoSchema.class))
+            .isInstanceOf(UnrecognizedPropertyException.class);
+      }
+
+      /**
+       * 要員の出力でも、旧項目名 price_in_man を含む場合は読み込みの例外として扱うことを確かめる。
+       * 案件と要員の単価を同じ項目名で受けると指示が混ざるので、旧項目名は読み込ませない。
+       *
+       * @given 旧項目名 price_in_man を含む JSON
+       * @when OBJECT_MAPPER で PersonInfoSchema に読み込む
+       * @then 未知の項目の例外を投げる
+       */
+      @Test
+      void 要員の出力に旧項目名price_in_manを含む場合_読み込みの例外を投げる() {
+        assertThatThrownBy(
+                () ->
+                    ObjectMapperFactory.OBJECT_MAPPER.readValue(
+                        "{\"price_in_man\":65}", PersonInfoSchema.class))
+            .isInstanceOf(UnrecognizedPropertyException.class);
+      }
 
       /**
        * 種別が PERSON / JOB で summary が無い出力は、解析の失敗として扱うことを確かめる。 登録されないまま成功扱いになり要員・案件が失われるのを防ぐ。

@@ -96,15 +96,18 @@ public class JobInfoSchema {
       required = true,
       type = "number",
       example = "185")
-  private BigDecimal priceInMan;
+  private BigDecimal jobPriceUpperInMan;
 
   /**
    * 単価を Money 値オブジェクト（円単位）で取得します.
    *
+   * <p>案件の単価はフィールド名を {@code jobPriceUpperInMan} にして、要員側の希望単価 {@code personPriceLowerInMan} と AI
+   * への指示が混ざらないようにしている。項目名が同じだと指示が混ざり、幅のある単価で上限と下限が逆になることがあったため。
+   *
    * @return 円単位の Money インスタンス
    */
   public Money getPrice() {
-    return Money.toSesUnitFromMan(this.priceInMan);
+    return Money.toSesUnitFromMan(this.jobPriceUpperInMan);
   }
 
   @Schema(

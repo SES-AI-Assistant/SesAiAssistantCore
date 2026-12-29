@@ -30,7 +30,7 @@ class JobInfoSchemaTest {
       @Test
       void 単価が60万円の場合_円に換算した金額を返す() {
         JobInfoSchema schema = new JobInfoSchema();
-        schema.setPriceInMan(new BigDecimal("60"));
+        schema.setJobPriceUpperInMan(new BigDecimal("60"));
 
         assertThat(schema.getPrice()).isEqualTo(new Money(600000L));
       }
@@ -750,7 +750,7 @@ class JobInfoSchemaTest {
     schema.setMustList(List.of(requirement("Java", 12)));
     schema.setWantList(List.of(requirement("Spring", 6)));
     schema.setStartYearMonth("2026/4");
-    schema.setPriceInMan(new BigDecimal("60"));
+    schema.setJobPriceUpperInMan(new BigDecimal("60"));
     schema.setOfficeRequirements(0);
     schema.setBaseHoursRange("140-180");
     schema.setOtherRequirements(List.of("英語可"));
